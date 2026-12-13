@@ -27,6 +27,7 @@ export class Wallet {
     Object.assign(this, { platform, fleet, managed });
     this.entries = new Map(); // top-ups, payments, adjustments and withdrawals
     this.settings = new Map(); // limitKobo, companyFeeBps, payInto
+    this.banks = new Map(); // where each person is paid: Paystack's code, never the account number
     // Off until finance sets a limit: then a driver who owes more cannot go online.
     const before = platform.blocker;
     platform.blocker = (d) => before?.(d) ?? this.#blocked(d);
@@ -111,7 +112,7 @@ export class Wallet {
   }
 
   #counts(entry) {
-    return entry.status !== 'PENDING' && entry.status !== 'REJECTED';
+    return !['PENDING', 'REJECTED', 'CHECKOUT'].includes(entry.status);
   }
 
   // Money that moves because of trips and agreements, as dated lines.
@@ -178,10 +179,15 @@ export class Wallet {
   }
 
   statement(kind, id) {
-    const entries = this.#mine(kind, id).map(({ at, type, amountKobo, shownKobo, note, ref, status }) => ({ at, type, amountKobo: shownKobo ?? amountKobo, note, ref, status }));
-    const lines = [...this.#activity(kind, id), ...entries].sort((a, b) => b.at - a.at).slice(0, 30);
+    const mine = this.#mine(kind, id);
+    const entries = mine.filter((e) => e.status !== 'CHECKOUT').map(({ id: entryId, at, type, amountKobo, shownKobo, note, ref, status }) => ({ id: entryId, at, type, amountKobo: shownKobo ?? amountKobo, note, ref, status }));
+    const lines = [...this.#activity(kind, id), ...entries].sort((a, b) => b.at - a.at).slice(0, 200);
+    // Payments started today that we have not heard back about.
+    const unfinished = mine.filter((e) => e.status === 'CHECKOUT' && this.platform.now() - e.at < 86_400_000).slice(-3).map((e) => ({ reference: e.ref, amountKobo: e.amountKobo }));
+    const bank = this.banks.get(`${kind}:${id}`);
     return {
-      balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto,
+      balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto, unfinished,
+      bank: bank ? { accountName: bank.accountName, bankName: bank.bankName, last4: bank.last4 } : null,
       limitKobo: kind === 'driver' ? this.limitKobo : 0, companyFeeBps: kind === 'company' ? this.companyFeeBps : 0, lines,
     };
   }
@@ -206,30 +212,126 @@ export class Wallet {
   }
 
   // Held back from the balance at once, so it cannot be asked for twice.
-  withdraw(kind, id, { amountKobo, payTo }) {
+  withdraw(kind, id, { amountKobo, payTo }, { gateway = false } = {}) {
     const value = amount(amountKobo);
-    const account = text(payTo, 80, 'Enter your bank, account number and account name');
+    // With Paystack on, money only goes to a bank account whose name the bank has confirmed.
+    const bank = gateway ? this.banks.get(`${kind}:${id}`) : null;
+    if (gateway && !bank) throw new AppError(400, 'no_bank', 'Add your bank account first');
+    const account = bank ? `${bank.accountName} · ${bank.bankName} ····${bank.last4}` : text(payTo, 80, 'Enter your bank, account number and account name');
     if (value > this.available(kind, id)) throw new AppError(400, 'insufficient', 'That is more than you can withdraw');
-    return this.#add(kind, id, 'withdrawal', -value, { status: 'REQUESTED', note: 'Withdrawal', payTo: account }, kind);
+    return this.#add(kind, id, 'withdrawal', -value, { status: 'REQUESTED', note: 'Withdrawal', payTo: account, ...(bank && { recipient: bank.recipient }) }, kind);
   }
+
+  // Changing your mind is allowed until the money is on its way.
+  cancel(kind, id, entryId) {
+    const entry = this.entries.get(entryId);
+    if (entry?.owner !== `${kind}:${id}` || !['PENDING', 'REQUESTED'].includes(entry.status)) throw new AppError(409, 'bad_state', 'This cannot be cancelled now');
+    Object.assign(entry, { status: 'REJECTED', note: `${entry.note} (cancelled)` });
+  }
+
+  saveBank(kind, id, { recipient, accountName, bankName, last4 }) {
+    this.banks.set(`${kind}:${id}`, { recipient: String(recipient), accountName: String(accountName), bankName, last4, at: this.platform.now() });
+    return { accountName: String(accountName), bankName, last4 };
+  }
+
+  // ---- online payments ----
+  startCheckout(kind, id, { amountKobo, reference }) {
+    const value = amount(amountKobo);
+    if (value < 10_000) throw new AppError(400, 'bad_amount', 'The least you can pay online is ₦100');
+    return this.#add(kind, id, 'topup', value, { ref: reference, status: 'CHECKOUT', note: 'Money added online' }, kind);
+  }
+
+  #checkout(reference) {
+    return [...this.entries.values()].find((e) => e.type === 'topup' && e.ref === reference && e.note.startsWith('Money added online'));
+  }
+
+  hasCheckout(reference) {
+    return !!this.#checkout(reference);
+  }
+
+  checkoutOf(kind, id, reference) {
+    const entry = this.#checkout(reference);
+    if (entry?.owner !== `${kind}:${id}`) throw new AppError(404, 'not_found', 'Payment not found');
+    return entry;
+  }
+
+  // `paid` is Paystack's own record. Safe to call any number of times.
+  settleCheckout(reference, paid) {
+    const entry = this.#checkout(reference);
+    if (!entry) return 'unknown';
+    if (entry.status === 'DONE') return 'paid';
+    if (paid?.status === 'success' && paid.reference === reference && paid.currency === 'NGN' && paid.amount === entry.amountKobo) {
+      Object.assign(entry, { status: 'DONE', at: this.platform.now() });
+      return 'paid';
+    }
+    return paid?.status === 'success' ? 'mismatch' : 'unpaid';
+  }
+
+  // ---- payouts ----
+  beginTransfer(entryId) {
+    const entry = this.entries.get(entryId);
+    if (entry?.type !== 'withdrawal' || entry.status !== 'REQUESTED') throw new AppError(409, 'bad_state', 'This withdrawal is not waiting to be paid');
+    if (!entry.recipient) throw new AppError(400, 'no_bank', 'This request has no confirmed bank account. Pay it from your bank.');
+    entry.attempt ??= 1;
+    Object.assign(entry, { status: 'SENDING', transferRef: `jn-${entry.id}-${entry.attempt}` });
+    return entry;
+  }
+
+  transferOf(entryId) {
+    const entry = this.entries.get(entryId);
+    if (entry?.status !== 'SENDING') throw new AppError(409, 'bad_state', 'Nothing is being sent for this withdrawal');
+    return entry;
+  }
+
+  #transfer(reference) {
+    return [...this.entries.values()].find((e) => e.type === 'withdrawal' && e.transferRef === reference);
+  }
+
+  hasTransfer(reference) {
+    return !!this.#transfer(reference);
+  }
+
+  // Paystack refused before anything was created, so the same reference can be used again.
+  releaseTransfer(reference) {
+    const entry = this.#transfer(reference);
+    if (entry?.status === 'SENDING') entry.status = 'REQUESTED';
+  }
+
+  finishTransfer(reference, outcome, { by, transferCode } = {}) {
+    const entry = this.#transfer(reference);
+    if (!entry) return 'unknown';
+    if (transferCode) entry.transferCode = transferCode;
+    const failed = ['failed', 'rejected', 'blocked', 'abandoned', 'reversed'].includes(outcome);
+    if (entry.status === 'SENDING' && outcome === 'success') this.#paid(entry, reference, by);
+    else if (entry.status === 'SENDING' && failed) Object.assign(entry, { status: 'REQUESTED', attempt: entry.attempt + 1 });
+    else if (entry.status === 'PAID' && outcome === 'reversed' && !entry.returned) {
+      // The bank sent it back after it was marked paid: the money returns to the wallet.
+      const [kind, id] = entry.owner.split(':');
+      entry.returned = true;
+      this.#add(kind, id, 'adjustment', -(entry.shownKobo ?? entry.amountKobo), { note: 'Withdrawal returned by the bank' }, by);
+    }
+    return entry.status;
+  }
+
 
   // Finance confirms money received, or money sent, or turns a request down.
   decide(entryId, { approve, ref }, by) {
     const entry = this.entries.get(entryId);
     if (!entry || !['PENDING', 'REQUESTED'].includes(entry.status)) throw new AppError(409, 'bad_state', 'Nothing is waiting here');
     if (approve !== true) {
-      entry.status = 'REJECTED';
-      entry.note = `${entry.note} (not accepted)`;
+      Object.assign(entry, { status: 'REJECTED', note: `${entry.note} (not accepted)`, decidedAt: this.platform.now(), decidedBy: by });
     } else if (entry.type === 'topup') {
-      entry.status = 'DONE';
+      Object.assign(entry, { status: 'DONE', decidedAt: this.platform.now(), decidedBy: by });
     } else {
-      entry.ref = this.#unused(text(ref, 40, 'Enter the bank reference'), entry.id);
-      entry.status = 'PAID';
-      const [kind, id] = entry.owner.split(':');
-      if (kind === 'company') this.#settleManaged(id, entry);
+      this.#paid(entry, this.#unused(text(ref, 40, 'Enter the bank reference'), entry.id), by);
     }
-    Object.assign(entry, { decidedAt: this.platform.now(), decidedBy: by });
     return entry;
+  }
+
+  #paid(entry, ref, by) {
+    Object.assign(entry, { ref, status: 'PAID', decidedAt: this.platform.now(), decidedBy: by });
+    const [kind, id] = entry.owner.split(':');
+    if (kind === 'company') this.#settleManaged(id, entry);
   }
 
   // Money paid to an owner also settles what their managed cars earned, so it is not paid twice.
@@ -273,9 +375,9 @@ export class Wallet {
       const [kind, id] = key.split(':');
       return { kind, id, ...info(kind, id), balanceKobo: this.balance(kind, id) };
     }).sort((a, b) => a.balanceKobo - b.balanceKobo);
-    const waiting = [...this.entries.values()].filter((e) => ['PENDING', 'REQUESTED'].includes(e.status)).map((e) => {
+    const waiting = [...this.entries.values()].filter((e) => ['PENDING', 'REQUESTED', 'SENDING'].includes(e.status)).map((e) => {
       const [kind, id] = e.owner.split(':');
-      return { id: e.id, type: e.type, kind, ...info(kind, id), amountKobo: Math.abs(e.amountKobo), ref: e.ref, payTo: e.payTo ?? '', at: e.at };
+      return { id: e.id, type: e.type, kind, ...info(kind, id), amountKobo: Math.abs(e.amountKobo), ref: e.ref, payTo: e.payTo ?? '', at: e.at, status: e.status, canSend: !!e.recipient, needsOtp: e.status === 'SENDING' && !!e.transferCode };
     });
     return {
       limitKobo: this.limitKobo, companyFeeBps: this.companyFeeBps, payInto: this.payInto, accounts, waiting, earned: this.earned(),

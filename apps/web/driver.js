@@ -6,7 +6,8 @@ import { createMap } from '/map.js';
 import { documentsCard, driverProfile } from '/profile.js';
 import { chatPanel, driverSharedCards } from '/shared.js';
 import { signUpForm } from '/signup.js';
-import { accountPage, bottomNav, earningsPage, ratingCard, signInCard, tripsPage } from '/account.js';
+import { accountPage, bottomNav, earningsPage, ratingCard, signInCard, tripsPage, walletPage } from '/account.js';
+import { cameBack } from '/wallet.js';
 import { assistantPanel, checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, safetyPanel, supportPanel, WAYS } from '/widgets.js';
 
 let token = localStorage.getItem('driver');
@@ -269,6 +270,7 @@ function openTab(name) {
   $('page').hidden = name === 'Home';
   if (name === 'Trips') tripsPage($('page'), token);
   if (name === 'Earnings') earningsPage($('page'), token);
+  if (name === 'Wallet') walletPage($('page'), token);
   if (name === 'Account') {
     api('/v1/drivers/me/state', { token }).then((s) => accountPage($('page'), token, signOut,
       [documentsCard(token), driverProfile(token, s.driver, signOut), supportPanel(() => token), assistantPanel(() => token)]))
@@ -300,7 +302,8 @@ async function loadCar(section, box) {
 }
 
 function panels() {
-  $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Earnings', 'Account'], openTab));
+  $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Earnings', 'Wallet', 'Account'], openTab));
+  if (cameBack) [...$('nav').querySelectorAll('button')].find((b) => b.textContent === 'Wallet').click();
   const box = el('div');
   const bonusBox = el('div');
   const bonuses = el('details', { className: 'card' }, el('summary', { textContent: 'Bonuses and campaigns' }), bonusBox);

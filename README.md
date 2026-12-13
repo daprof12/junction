@@ -69,3 +69,21 @@ $env:ANTHROPIC_API_KEY = "your-key"
 9. [DevOps, CI/CD, scaling](docs/09-devops-scaling.md)
 10. [Partner handshake](docs/10-partner-handshake.md)
 11. [Company and car dealer platform](docs/11-fleet-platform.md)
+
+## Online payments (Paystack)
+
+Without a key, wallets take bank transfers that finance confirms by hand. To turn on Paystack, create a file named `.env` in this folder (git ignores it) with your **test** secret key:
+
+```
+PAYSTACK_SECRET_KEY=sk_test_your_key
+```
+
+Restart the server. The console says whether Paystack is on. The demo refuses a live key, because it shows sign-in codes on screen.
+
+In the Paystack dashboard:
+
+- **Webhook URL:** `https://your-domain/v1/webhooks/paystack`. Paystack cannot reach `localhost`, so on your own computer a payment is confirmed when the person returns to the app, or with **Check payment**.
+- Set `PUBLIC_URL=https://your-domain` so people are sent back to the right address.
+- Payouts come from your Paystack balance. Paystack may ask for a one-time code for each; the finance screen accepts it.
+
+Never put a key in the code or send it in a chat.

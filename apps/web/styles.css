@@ -419,3 +419,11 @@ main { position: relative; }
 .c-text i { background: var(--text); } .c-muted i { background: var(--muted); } .c-accent i { background: var(--accent); }
 .c-tint i { background: var(--tint); } .c-panel i { background: var(--panel); } .c-danger i { background: var(--danger); }
 .c-emergency i { background: var(--emergency); } .c-warning i { background: var(--warning); } .c-star i { background: var(--star); }
+
+/* Wallet */
+.wallet { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.wallet input, .wallet select { width: 100%; }
+.quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
+.quick button, .entry button { margin: 0; min-height: 40px; }
+.entry { padding: 10px 0; border-top: 1px solid var(--line); }
+.entry p { margin: 2px 0 6px; font-size: 14px; }

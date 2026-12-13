@@ -20,6 +20,8 @@ import { brandOf } from './brands.js';
 import { areaFor, areasOf, OWNER, Staff } from './staff.js';
 import { createUsers } from './users.js';
 import { Wallet } from './wallet.js';
+import { paystackWebhook, walletRoutes } from './wallet-routes.js';
+import { createPaystack } from './paystack.js';
 import { Pool } from './pool.js';
 import { poolRoutes } from './pool-routes.js';
 import { Ops } from './ops.js';
@@ -108,7 +110,7 @@ export function createApp({
   accounts = new Accounts(() => platform.now()), trips = new Trips(platform, fleet, campaigns), save = () => {},
   documents = new Documents(platform), requireDocuments = true,
   sessionSecret = randomBytes(32), demoLogin = true, pool = createPool(platform, accounts, documents),
-  hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed),
+  hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed), paystack = null, publicUrl = '',
 }) {
   staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? null;
   const users = createUsers({ platform, accounts, staff, documents });
@@ -305,6 +307,10 @@ export function createApp({
       return { id: doc.id, status: doc.status };
     }
     const raw = req.method === 'POST' ? await readBody(req) : '';
+    // Signed over the exact bytes, so it is handled before the body is read as JSON.
+    if (req.method === 'POST' && path === '/v1/webhooks/paystack') {
+      return paystackWebhook({ raw, signature: req.headers['x-paystack-signature'], wallet, paystack, save });
+    }
     let body = {};
     if (raw) {
       try { body = JSON.parse(raw); } catch { throw new AppError(400, 'bad_json', 'Body is not valid JSON'); }
@@ -345,6 +351,8 @@ export function createApp({
       if (req.actor) for (const entry of fleet.audit.slice(from)) entry.by ??= req.actor;
       return result;
     };
+    const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, baseUrl: publicUrl || `http://${req.headers.host}` });
+    if (money !== undefined) return money;
     let mark = fleet.audit.length;
     const team = await signed(mark, managedRoutes({ req, path, body, managed, session, tokenFor }));
     if (team !== undefined) return team;
@@ -362,7 +370,7 @@ export function createApp({
     if (own !== undefined) return own;
 
     mark = fleet.audit.length;
-    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, wallet }));
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
@@ -500,6 +508,8 @@ export function createApp({
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  // Keys live in a .env file that git ignores.
+  try { process.loadEnvFile(fileURLToPath(new URL('../../../.env', import.meta.url))); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const demo = process.argv.includes('--demo');
   const host = process.env.HOST || '127.0.0.1';
   const partners = demoPartners();
@@ -520,6 +530,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const managed = new Managed(platform, fleet);
   const staff = new Staff(platform);
   const wallet = new Wallet(platform, fleet, managed);
+  // The demo shows sign-in codes on screen, so it must never hold a key that moves real money.
+  const secretKey = process.env.PAYSTACK_SECRET_KEY;
+  if (demo && secretKey && !secretKey.startsWith('sk_test_')) console.warn('Paystack is off: the demo only accepts a test key (sk_test_...).');
+  const paystack = createPaystack({ secretKey: demo && !secretKey?.startsWith('sk_test_') ? '' : secretKey });
   const store = file ? createStore(file, { platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet }) : null;
   const restored = store?.load() ?? false;
   if (demo && !restored) {
@@ -545,8 +559,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }, 1000).unref();
   const port = Number(process.env.PORT) || 4173;
   // Local only by default: the demo login must not be reachable from a network.
-  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
+  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, paystack, publicUrl: process.env.PUBLIC_URL, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
     console.log(`Junction on http://localhost:${port}${demo ? ' (demo drivers on)' : ''}`);
+    console.log(paystack ? `Paystack is on (${paystack.test ? 'test' : 'LIVE'} key)` : 'Paystack is off: no PAYSTACK_SECRET_KEY');
     if (!process.env.ADMIN_KEY) console.log(`Admin key for this run: ${adminKey}`);
   });
 }

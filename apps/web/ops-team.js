@@ -69,13 +69,22 @@ export async function walletScreen(token) {
       button('Add to balance', () => send(`${path}/adjust`, { amountKobo: kobo(money), direction: 'add', note: why.value })),
       button('Take from balance', () => send(`${path}/adjust`, { amountKobo: kobo(money), direction: 'take', note: why.value })));
   };
-  const waiting = (w) => {
+  const waiting = (w, gateway) => {
     const topUp = w.type === 'topup';
     const ref = input('Bank reference of your payment', { maxLength: 40 });
+    if (w.status === 'SENDING') {
+      const otp = input('Code Paystack sent to the business phone', { inputMode: 'numeric', maxLength: 12, autocomplete: 'off' });
+      return card(row(who(w), naira(w.amountKobo)), p(`Being sent to ${w.payTo}.`, 'muted'),
+        ...(w.needsOtp ? [otp, button('Confirm code', () => send(`entries/${w.id}/otp`, { otp: otp.value }))] : []),
+        button('Check status', () => send(`entries/${w.id}/check`, {}), 'primary'));
+    }
+    const viaPaystack = !topUp && gateway && w.canSend;
     return card(row(who(w), naira(w.amountKobo)),
-      p(topUp ? `Says they sent this. Reference ${w.ref}. Check your bank before confirming.` : `Wants to withdraw to ${w.payTo}. Pay it from your bank first.`, 'muted'),
+      p(topUp ? `Says they sent this. Reference ${w.ref}. Check your bank before confirming.` : `Wants to withdraw to ${w.payTo}.${viaPaystack ? '' : ' Pay it from your bank first.'}`, 'muted'),
+      viaPaystack ? button(gateway.test ? 'Pay with Paystack (test)' : 'Pay with Paystack', () => send(`entries/${w.id}/send`, {}), 'primary') : null,
+      viaPaystack ? p('Or, if you paid from your bank:', 'muted') : null,
       topUp ? null : ref,
-      button(topUp ? 'Money received' : 'Mark as paid', () => send(`entries/${w.id}`, { approve: true, ref: ref.value }), 'primary'),
+      button(topUp ? 'Money received' : 'Mark as paid', () => send(`entries/${w.id}`, { approve: true, ref: ref.value }), viaPaystack ? '' : 'primary'),
       button(topUp ? 'Not received' : 'Turn down', () => send(`entries/${w.id}`, { approve: false }), 'danger'));
   };
   async function draw() {
@@ -86,7 +95,8 @@ export async function walletScreen(token) {
     root.replaceChildren(
       stats([['Owed to us', naira(d.owedToUsKobo)], ['We owe', naira(d.weOweKobo), d.weOweKobo > 0],
         ['Commission from drivers', naira(d.earned.driversKobo)], ['From companies and owners', naira(d.earned.companiesKobo)], ['Management fees', naira(d.earned.managedKobo)]]),
-      card(h2('Waiting for you'), ...(d.waiting.length ? d.waiting.map(waiting) : [empty('Nothing waiting.')])),
+      card(h2('Waiting for you'), ...(d.waiting.length ? d.waiting.map((w) => waiting(w, d.gateway)) : [empty('Nothing waiting.')])),
+      p(d.gateway ? `Paystack is on${d.gateway.test ? ' in test mode' : ''}.` : 'Paystack is not set up: payments are by bank transfer.', 'muted'),
       card(h2('Balances'), p('Entries are records. Move the money through your bank first.', 'muted'),
         ...(d.accounts.length ? d.accounts.slice(0, 100).map(accountCard) : [empty('No wallets yet.')])),
       el('details', { className: 'card' }, el('summary', { textContent: 'Commission and limits' }),

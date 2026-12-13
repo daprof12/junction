@@ -4,6 +4,7 @@ import { car3dPicture } from '/car3d.js';
 import { icon } from '/icons.js';
 import { callKit } from '/call.js';
 import { accountPage, bottomNav, ratingCard, signInCard, tripsPage, walletPage } from '/account.js';
+import { cameBack } from '/wallet.js';
 import { addressField } from '/address.js';
 import { documentsCard, riderProfile } from '/profile.js';
 import { chatPanel, riderSharedPanel, shareTrip } from '/shared.js';
@@ -615,6 +616,7 @@ try {
     saved = await api('/v1/me', { token }).catch(() => saved);
     if (!orderId) home();
     $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Wallet', 'Account'], openTab));
+    if (cameBack) [...$('nav').querySelectorAll('button')].find((b) => b.textContent === 'Wallet').click();
     $('extra').replaceChildren(safetyPanel(() => token));
     poll();
   }

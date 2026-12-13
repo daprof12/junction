@@ -1,5 +1,5 @@
 import { $, api, board, button, card, el, empty, h2, naira, p, render, row, skeleton, stats, backStep } from '/common.js';
-import { walletCard } from '/wallet.js';
+import { cameBack, walletCard } from '/wallet.js';
 import { carPicture, colourPicker, makePicker } from '/car.js';
 import { car3dPicture } from '/car3d.js';
 import { signInCard } from '/account.js';
@@ -8,7 +8,7 @@ import { assistantPanel, choices, field, needChecks, needsText, carFile, planTer
 
 let token = localStorage.getItem('company');
 let signup = null;
-let tab = 'Overview';
+let tab = cameBack ? 'Wallet' : 'Overview';
 // Set from the signed-in staff role on every load. The server enforces the same rules.
 const can = { edit: false, pay: false, owner: false };
 const TABS = ['Overview', 'Managed by Junction', 'Vehicles', 'Orders', 'Wallet', 'Plans', 'Campaigns', 'Applications', 'Drivers', 'Safety and support', 'Settings'];

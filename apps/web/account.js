@@ -137,7 +137,6 @@ export async function tripsPage(box, token) {
 export async function earningsPage(box, token) {
   await fill(box, async () => {
     const e = await api('/v1/me/earnings', { token });
-    const wallet = await walletCard(token, () => earningsPage(box, token));
     const block = (title, x) => card(h2(title), el('div', { className: 'money', textContent: naira(x.netKobo) }),
       p(`${x.trips} ${x.trips === 1 ? 'trip' : 'trips'} · what you keep after fees`, 'muted'),
       row('Fares', naira(x.faresKobo)), row('Fees and levy', `− ${naira(x.feesKobo)}`),
@@ -145,7 +144,6 @@ export async function earningsPage(box, token) {
       row('Fares paid in cash', naira(x.cashKobo)), row('Bonuses earned', naira(x.bonusKobo)));
     const best = Math.max(1, ...e.days.map((d) => d.netKobo));
     return [
-      wallet,
       block('Today', e.today), block('This week', e.week),
       card(h2('Last 7 days'), ...e.days.map((d) => {
         const bar = el('progress', { max: best, value: d.netKobo });
@@ -153,7 +151,7 @@ export async function earningsPage(box, token) {
         return el('div', {}, row(day(d.date), naira(d.netKobo)), bar);
       })),
       block('Last week', e.lastWeek), block('All time', e.all),
-      p('Records only. Money moves by bank transfer, outside the app.', 'muted'),
+      p('Your balance and withdrawals are under Wallet.', 'muted'),
     ];
   });
 }

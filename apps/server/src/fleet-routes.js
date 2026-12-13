@@ -2,7 +2,7 @@
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, wallet }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -25,33 +25,6 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
         tickets: may('safety') ? [...fleet.tickets.values()] : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };
-    }
-    if (route === 'GET /v1/admin/wallets') {
-      return wallet.board((kind, id) => {
-        const company = kind === 'company' ? fleet.companies.get(id) : null;
-        const account = kind === 'rider' ? accounts.byId(id) : accounts.forSubject(kind, id);
-        const name = company ? (company.type === 'private_owner' ? `${company.contactName} (car owner)` : company.name)
-          : kind === 'driver' ? platform.drivers.get(id)?.name : account?.name;
-        return { name: name || 'Unnamed', phone: company?.phone ?? account?.phone ?? null };
-      });
-    }
-    const note = (action, kind, id, detail, reason = '') => fleet.audit.push({ action, kind, id, reason, detail, at: platform.now() });
-    if (route === 'POST /v1/admin/wallets/settings') {
-      const saved = wallet.configure(body);
-      note('changed wallet settings for', 'wallets', null, `debt limit ₦${saved.limitKobo / 100}, company commission ${saved.companyFeeBps / 100}%`);
-      return saved;
-    }
-    if ((m = match('POST', /^\/v1\/admin\/wallets\/entries\/([\w-]+)$/))) {
-      const entry = wallet.decide(m[1], body, who.name);
-      const [kind, id] = entry.owner.split(':');
-      note(`${entry.status === 'REJECTED' ? 'rejected' : 'confirmed'} a ${entry.type === 'topup' ? 'top-up' : 'withdrawal'} for`, kind, id, entry.ref);
-      return { ok: true };
-    }
-    if ((m = match('POST', /^\/v1\/admin\/wallets\/(rider|driver|company)\/([\w-]+)\/(payment|adjust)$/))) {
-      const [, kind, id, action] = m;
-      const entry = action === 'payment' ? wallet.payment(kind, id, body, who.name) : wallet.adjust(kind, id, body, who.name);
-      note(action === 'payment' ? 'recorded a payment from' : 'adjusted the wallet of', kind, id, `₦${entry.amountKobo / 100}${entry.ref ? ` · ${entry.ref}` : ''}`, action === 'adjust' ? entry.note : '');
-      return { ok: true };
     }
     if ((m = match('GET', /^\/v1\/admin\/trips\/([\w-]+)\/drivers$/))) return ops.assignable(m[1]);
     if ((m = match('POST', /^\/v1\/admin\/trips\/([\w-]+)\/assign$/))) return ops.assign(m[1], body);
@@ -145,19 +118,6 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => fleet.statement(c)),
       applications: [...fleet.applications.values()].filter((a) => a.driverId === id),
     };
-  }
-
-  if (route === 'GET /v1/wallet') {
-    const who = session(req, 'rider', 'driver', 'company');
-    if (who.role === 'company' && !['owner', 'manager'].includes(who.staffRole)) throw new AppError(403, 'forbidden', 'Your role cannot see the wallet');
-    return { ...wallet.statement(who.role, who.id), canMove: who.role !== 'company' || who.staffRole === 'owner' };
-  }
-  if (route === 'POST /v1/wallet/topup' || route === 'POST /v1/wallet/withdraw') {
-    const who = session(req, 'rider', 'driver', 'company');
-    if (who.role === 'company' && who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can move money');
-    if (route.endsWith('topup')) wallet.topUp(who.role, who.id, body);
-    else wallet.withdraw(who.role, who.id, body);
-    return { ok: true };
   }
 
   if (route === 'GET /v1/drivers/me/campaigns') return campaigns.forDriver(session(req, 'driver').id);

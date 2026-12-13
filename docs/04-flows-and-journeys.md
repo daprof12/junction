@@ -206,3 +206,11 @@ On the Live screen, Safety and support staff and administrators can send a waiti
 ## Company order list (implemented)
 
 Each company has an Orders tab showing trips its drivers made while holding its cars: driver, plate, distance, fare, status and the company commission. Rider identity and addresses are not shown.
+
+### Paystack (implemented, not yet run against Paystack itself)
+
+**Money in:** the person enters an amount and email and pays on Paystack. The wallet is credited only after the server asks Paystack and the status, amount and currency match. Notifications are signature-checked and then confirmed the same way.
+
+**Money out:** the person confirms a bank account (the bank returns the account name). Only Paystack's recipient code and the last four digits are stored. Finance presses **Pay with Paystack**. If Paystack does not answer, the withdrawal stays on hold until checked, so it is not sent twice. A failed transfer returns to the queue; one the bank sends back is credited to the wallet.
+
+**Still to do:** run it with a real test key; confirm webhook event names and the signature against Paystack's documentation (their site blocked automated reading); decide who bears Paystack's fees (today the wallet is credited the full amount and we bear them); add a second confirmation before a payout to a newly changed bank account.
