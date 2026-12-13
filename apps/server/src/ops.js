@@ -94,6 +94,19 @@ export class Ops {
     return { ok: true };
   }
 
+  assignable(orderId) {
+    return this.platform.assignable(orderId).slice(0, 10).map((c) => ({
+      id: c.driver.id, name: c.driver.name, plate: c.driver.plate, km: Math.round(c.pickupKm * 10) / 10,
+    }));
+  }
+
+  assign(orderId, body) {
+    const why = reasonOf(body);
+    this.platform.assign(orderId, body.driverId);
+    this.#log('assigned a driver to', 'trip', orderId, why);
+    return { ok: true };
+  }
+
   // ---- audit ----
   #name(entry) {
     if (entry.kind === 'driver') return this.platform.drivers.get(entry.id)?.name;
@@ -108,7 +121,7 @@ export class Ops {
 
   audit() {
     const ours = this.fleet.audit.map((a) => ({
-      at: a.at, by: 'Operations', action: a.action, kind: a.kind, about: this.#name(a) ?? '', detail: a.detail ?? '', reason: a.reason ?? '',
+      at: a.at, by: a.by ?? 'Operations', action: a.action, kind: a.kind, about: this.#name(a) ?? '', detail: a.detail ?? '', reason: a.reason ?? '',
     }));
     const theirs = this.fleet.activity.map((a) => ({
       at: a.at, by: a.by === 'owner' ? 'Company owner' : a.by, action: a.action.replaceAll('/', ' '), kind: 'company activity',

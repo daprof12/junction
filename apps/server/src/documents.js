@@ -20,12 +20,17 @@ export const TYPES = {
     vehicle_papers: { label: 'Vehicle papers', required: 'vehicle' },
     insurance: { label: 'Insurance', expires: true, required: 'vehicle' },
     roadworthiness: { label: 'Roadworthiness', expires: true },
+    vehicle_photo: { label: 'Photo of your car (riders see it)', photo: true },
+    vehicle_video: { label: 'Short video of your car', video: true },
   },
   company: {
-    cac_certificate: { label: 'CAC certificate', required: true },
-    director_id: { label: 'Director’s ID', required: true },
+    cac_certificate: { label: 'CAC certificate', required: true, only: 'business' },
+    director_id: { label: 'Director’s ID', required: true, only: 'business' },
+    owner_id: { label: 'Your ID (NIN slip or card)', required: true, only: 'private_owner' },
+    owner_selfie: { label: 'Photo of your face', required: true, photo: true, only: 'private_owner' },
+    car_ownership: { label: 'Proof you own the car', required: true, only: 'private_owner' },
     address_proof: { label: 'Proof of address' },
-    insurance: { label: 'Fleet insurance', expires: true },
+    insurance: { label: 'Car insurance', expires: true },
   },
 };
 
@@ -35,6 +40,19 @@ function sniff(bytes) {
   if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
   if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
   throw new AppError(400, 'bad_file', 'Upload a JPEG, PNG or PDF file');
+}
+
+// A package photo or short video, recognised by its first bytes like any other upload.
+export const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
+const VIDEO_BRANDS = ['isom', 'iso2', 'iso4', 'iso5', 'iso6', 'mp41', 'mp42', 'avc1', 'M4V ', '3gp4', '3gp5', '3gp6'];
+function sniffMedia(bytes) {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))) return 'video/webm';
+  const brand = bytes.subarray(4, 8).toString('latin1') === 'ftyp' ? bytes.subarray(8, 12).toString('latin1') : '';
+  if (brand === 'qt  ') return 'video/quicktime';
+  if (VIDEO_BRANDS.includes(brand)) return 'video/mp4';
+  throw new AppError(400, 'bad_file', 'Add a JPEG or PNG photo, or an MP4, MOV or WebM video');
 }
 
 export function memoryFiles() {
@@ -71,15 +89,73 @@ export class Documents {
     this.platform = platform;
     this.files = files;
     this.items = new Map();
+    this.media = new Map(); // package photos and videos
     this.recent = new Map(); // ownerId -> upload times
     platform.blocker = (driver) => this.expiredFor('driver', driver.id);
   }
 
+  addMedia(riderId, bytes) {
+    const mime = sniffMedia(bytes);
+    const video = mime.startsWith('video/');
+    if (bytes.length > (video ? MAX_VIDEO_BYTES : MAX_BYTES)) throw new AppError(413, 'too_large', video ? 'The video must be 20 MB or smaller' : 'The photo must be 5 MB or smaller');
+    const now = this.platform.now();
+    const times = (this.recent.get(`media:${riderId}`) ?? []).filter((t) => now - t < 3_600_000);
+    if (times.length >= 20) throw new AppError(429, 'too_many', 'Too many uploads. Try again in an hour.');
+    this.recent.set(`media:${riderId}`, [...times, now]);
+    // Unused uploads go after an hour or when replaced; used ones after 30 days, the time to settle a complaint.
+    this.#dropMedia((m) => (!m.orderId && (m.riderId === riderId || now - m.at > 3_600_000)) || now - m.at > 30 * 86_400_000);
+    const item = { id: randomUUID(), riderId, mime, orderId: null, at: now };
+    this.files.put(item.id, bytes);
+    this.media.set(item.id, item);
+    return item;
+  }
+
+  ownMedia(riderId, id) {
+    const item = this.media.get(id);
+    return item?.riderId === riderId ? item : null;
+  }
+
+  openMedia(id) {
+    const item = this.media.get(id);
+    if (!item) throw new AppError(404, 'not_found', 'File not found');
+    return { mime: item.mime, bytes: this.files.get(id) };
+  }
+
+  removeMedia(riderId) {
+    this.#dropMedia((m) => m.riderId === riderId);
+  }
+
+  #dropMedia(which) {
+    for (const m of this.media.values()) {
+      if (!which(m)) continue;
+      this.files.remove(m.id);
+      this.media.delete(m.id);
+    }
+  }
+
+  // Photos and video of a company's car. Drivers see these before applying, so they stay until
+  // the company removes them; the vehicle record keeps the reference.
+  saveCarMedia(companyId, bytes) {
+    const mime = sniffMedia(bytes);
+    const video = mime.startsWith('video/');
+    if (bytes.length > (video ? MAX_VIDEO_BYTES : MAX_BYTES)) throw new AppError(413, 'too_large', video ? 'The video must be 20 MB or smaller' : 'The photo must be 5 MB or smaller');
+    const now = this.platform.now();
+    const times = (this.recent.get(`car:${companyId}`) ?? []).filter((t) => now - t < 3_600_000);
+    if (times.length >= 60) throw new AppError(429, 'too_many', 'Too many uploads. Try again in an hour.');
+    this.recent.set(`car:${companyId}`, [...times, now]);
+    const item = { id: randomUUID(), mime };
+    this.files.put(item.id, bytes);
+    return item;
+  }
+
   upload(ownerRole, ownerId, { type, expiresOn }, bytes) {
-    const spec = Object.hasOwn(TYPES[ownerRole] ?? {}, type) ? TYPES[ownerRole][type] : null;
+    const spec = Object.hasOwn(TYPES[ownerRole] ?? {}, type) && this.#applies(ownerRole, TYPES[ownerRole][type], ownerId) ? TYPES[ownerRole][type] : null;
     if (!spec) throw new AppError(400, 'bad_type', 'Unknown document type');
-    if (!bytes.length || bytes.length > MAX_BYTES) throw new AppError(413, 'too_large', 'The file must be 5 MB or smaller');
-    const mime = sniff(bytes);
+    const limit = spec.video ? MAX_VIDEO_BYTES : MAX_BYTES;
+    if (!bytes.length || bytes.length > limit) throw new AppError(413, 'too_large', `The file must be ${limit / 1024 / 1024} MB or smaller`);
+    const mime = spec.video ? sniffMedia(bytes) : sniff(bytes);
+    if (spec.video && !mime.startsWith('video/')) throw new AppError(400, 'bad_file', 'Upload an MP4, MOV or WebM video');
+    if (spec.photo && mime === 'application/pdf') throw new AppError(400, 'bad_file', 'Upload a JPEG or PNG photo');
     const now = this.platform.now();
     let expiresAt = null;
     if (spec.expires) {
@@ -113,14 +189,26 @@ export class Documents {
     for (const doc of this.#of(ownerRole, ownerId)) this.#delete(doc);
   }
 
+  // Riders see a car photo only after a person has approved it.
+  carPhoto(driverId) {
+    return this.#of('driver', driverId).find((d) => d.type === 'vehicle_photo' && d.status === 'APPROVED') ?? null;
+  }
+
   // A changed vehicle needs its papers again.
   removeVehicleDocs(driverId) {
     for (const doc of this.#of('driver', driverId)) {
-      if (TYPES.driver[doc.type].required === 'vehicle' || doc.type === 'roadworthiness') this.#delete(doc);
+      if (TYPES.driver[doc.type].required === 'vehicle' || ['roadworthiness', 'vehicle_photo', 'vehicle_video'].includes(doc.type)) this.#delete(doc);
     }
   }
 
+  // Businesses and private owners are asked for different things.
+  #applies(role, spec, id) {
+    if (!spec.only) return true;
+    return spec.only === (this.companyType?.(id) === 'private_owner' ? 'private_owner' : 'business');
+  }
+
   #needs(role, spec, id) {
+    if (!this.#applies(role, spec, id)) return false;
     // For a car our fleet team manages, the team holds its papers and insurance, not the driver.
     if (spec.required === 'vehicle') return !!this.platform.drivers.get(id)?.hasVehicle && !this.fleetHolds?.(id);
     return !!spec.required;
@@ -130,7 +218,7 @@ export class Documents {
   status(role, id) {
     const now = this.platform.now();
     const mine = this.#of(role, id).sort((a, b) => b.at - a.at);
-    return Object.entries(TYPES[role]).map(([type, spec]) => {
+    return Object.entries(TYPES[role]).filter(([, spec]) => this.#applies(role, spec, id)).map(([type, spec]) => {
       const latest = mine.find((d) => d.type === type) ?? null;
       const days = latest?.expiresAt ? Math.ceil((latest.expiresAt - now) / 86_400_000) : null;
       return {

@@ -54,7 +54,7 @@ flowchart LR
 |---|---|---|---|
 | Mobile | React Native (Expo) or Flutter, one codebase for Android and iOS | Background location and push need native apps | Mobile web |
 | Backend | TypeScript (NestJS or Fastify); Go for location if needed | Hiring, shared types | Node, no dependencies |
-| Database | PostgreSQL with PostGIS | Transactions for money and orders | In memory |
+| Database | PostgreSQL with PostGIS | Transactions for money and orders | Works from memory, saved to SQLite |
 | Fast state | Redis GEO, locks with expiry | Nearby search, offer locks | In memory |
 | Events | Kafka or managed equivalent, outbox pattern | Reliable side effects | Direct calls |
 | Maps | Mapbox or Google; evaluate OSRM for cost | Cost per trip matters | Straight-line distance x 1.35 |

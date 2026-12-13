@@ -40,7 +40,7 @@ test('passengers share one car, each with a seat, price and PIN', () => {
   assert.equal(view.seatsFree, 2);
   // What a passenger learns about the others: no surname, place or price.
   const [other] = w.pool.riderView(a).others;
-  assert.deepEqual(Object.keys(other).sort(), ['idVerified', 'inCar', 'name', 'orderId', 'quiet', 'rating', 'seats']);
+  assert.deepEqual(Object.keys(other).sort(), ['idVerified', 'inCar', 'name', 'orderId', 'rating', 'seats']);
   w.ride(a);
   refused(() => w.platform.start(w.driver.id, b.id, a.pin), 'bad_state');
   w.ride(b);
@@ -153,4 +153,18 @@ test('HTTP: sign-in required, chat, stranger alert and the follow link', async (
   } finally {
     server.close();
   }
+});
+
+test('a passenger and driver can message on a ride of their own, and not after it', () => {
+  const platform = new Platform();
+  const pool = new Pool(platform, () => ({ name: 'Ada Obi' }));
+  const d = platform.addDriver({ name: 'Musa Ali', plate: 'SOLO-1', verified: true });
+  const order = { id: 'o1', state: 'ACCEPTED', shared: false, driverId: d.id, riderId: 'r1', acceptedAt: 1 };
+  assert.equal(pool.say('driver', order, 'I am outside').at(-1).name, 'Musa (driver)');
+  assert.equal(pool.say('rider', order, 'Coming').length, 2);
+  order.state = 'COMPLETED';
+  assert.throws(() => pool.chat('rider', order), { code: 'no_chat' });
+  order.state = 'ACCEPTED';
+  order.sourcePartner = 'voltfleet';
+  assert.throws(() => pool.chat('driver', order), { code: 'no_chat' });
 });

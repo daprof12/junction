@@ -70,6 +70,36 @@ flowchart LR
   R -- fail --> F[Reason shown, resubmit]
 ```
 
+The diagram above is the target. In the prototype the driver first chooses how to join, and the form changes to match:
+
+| Choice | Asked at sign-up | Offers listed | Steps shown until they can drive |
+|---|---|---|---|
+| My own car | Name, licence, NIN, car details, fleet (optional) | None | Send documents and car papers, identity check |
+| A company car | Name, licence, NIN, years driving, home address, guarantor, staff number (optional) | Salary, commission, other | Documents, identity check, company gives a car, car papers and insurance |
+| Drive to own | The same, without staff number | Drive to own | As above, with the deposit paid to the company |
+| Rent to drive | The same, without staff number | Rent to drive | As above, with the deposit paid to the company |
+
+- Sign-up is in steps: how to drive, vehicle type (with a picture of each), then either your own car (photo and video previewed before sending) or a company car, then about you, then a check.
+- A company car is listed with the name of the company that owns it. Choosing it shows its photos and video, and that company's offers. Companies add up to 4 photos and 1 video per car under Vehicles; these are not reviewed by Junction.
+- The last three apply to the chosen offer at sign-up. The company (or our fleet team, for cars we manage) approves once Junction has checked the driver.
+- If refused, the driver picks another offer under Work plans, or adds their own car under Account, which switches them to that route.
+- Operations and the company applied to see the home address and guarantor. They are removed when the account is deleted.
+- Not built: contacting the guarantor to confirm, and collecting the deposit (the company approving records it as received).
+
+### Cars on the map (implemented)
+
+Each car is drawn in three-quarter view. Its livery says who looks after it:
+
+| Car | Colour and mark on the map |
+|---|---|
+| Managed by Junction, or supplied by a car dealer | Junction lime with J |
+| Fleet company or connected partner | The company's own colour, with its logo or initials |
+| Driver with their own car | The car's own colour, no mark |
+
+A company owner sets the colour and logo under Settings once the company is verified. In the demo, two demo cars stand in for managed cars.
+
+Tapping a car opens a card with the vehicle, distance, features, price to the current destination and **Book this car**. That driver is asked first; if they do not accept, the next nearest driver is asked. Shared rides and deliveries cannot be booked from the card: it leads to their own steps.
+
 ## 5. Cancellation, safety, payment, dispute
 
 | Flow | Rule |
@@ -150,3 +180,29 @@ flowchart TD
   G --> H[Each is dropped, pays own fare, rates]
   B -- nothing in 3 minutes --> I[No driver: not charged]
 ```
+
+## Wallets and commission (implemented)
+
+Passengers, drivers, companies and private car owners each have a wallet. Money is added by bank transfer: the person enters the reference and it counts only after finance confirms it. A withdrawal is held back from the balance when asked for, and finance pays it by bank and records the reference, or turns it down.
+
+Passengers can pay by wallet. The booking is refused if the free balance is too low, and the fare is held while the ride is on.
+
+| Who pays us | What | When |
+|---|---|---|
+| Driver | Platform commission (set under Pricing) | Every completed trip |
+| Company or car owner | A share of what they earn from drivers, 5% until finance changes it | Each commission trip, and each rent or instalment payment they record |
+| Car owner with a managed fleet | Management fee or placement fee (per agreement) | As the owner statement is worked out; not charged the 5% as well |
+
+On a wallet ride the driver is credited the fare less our commission and any company share, and the company is credited its share. On cash and transfer rides the driver keeps the fare and owes the commission. A changed rate applies to new trips and payments only.
+
+Finance can also set a debt limit for drivers and the bank account people pay into.
+
+This is a ledger of records only. Holding customer balances or moving money in Nigeria needs a licensed payment provider and legal advice. Withdrawal requests store the payee bank details as entered; these need encrypting before real use.
+
+## Assigning a driver by hand (implemented)
+
+On the Live screen, Safety and support staff and administrators can send a waiting trip to a chosen driver, or take an accepted trip that has not started and send it to another. A reason is required and recorded. Only free drivers who meet the normal dispatch rules are listed, and the driver still has to accept. Shared rides are excluded.
+
+## Company order list (implemented)
+
+Each company has an Orders tab showing trips its drivers made while holding its cars: driver, plate, distance, fare, status and the company commission. Rider identity and addresses are not shown.

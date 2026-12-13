@@ -11,9 +11,15 @@ import { Fleet } from './fleet.js';
 import { Campaigns } from './campaigns.js';
 import { Accounts } from './accounts.js';
 import { Trips } from './trips.js';
-import { Documents, MAX_BYTES, diskFiles } from './documents.js';
-import { profileRoutes } from './profile-routes.js';
+import { Documents, MAX_BYTES, MAX_VIDEO_BYTES, diskFiles } from './documents.js';
+import { createCalls } from './calls.js';
+import { profileRoutes, staffMay } from './profile-routes.js';
 import { createStore } from './store.js';
+import { signUpSteps } from './signup.js';
+import { brandOf } from './brands.js';
+import { areaFor, areasOf, OWNER, Staff } from './staff.js';
+import { createUsers } from './users.js';
+import { Wallet } from './wallet.js';
 import { Pool } from './pool.js';
 import { poolRoutes } from './pool-routes.js';
 import { Ops } from './ops.js';
@@ -25,10 +31,14 @@ import { partnerRoutes } from './partner-routes.js';
 import { accountRoutes } from './account-routes.js';
 import { fleetRoutes } from './fleet-routes.js';
 import { createAssistant } from './assistant.js';
-import { PLACES, demoPartners, runBots, seedBots, seedCompany } from './demo.js';
+import { PLACES, demoPartners, runBots, seedBots, seedCompany, seedRentPlan, DEMO_LOOKS } from './demo.js';
 
 const WEB = new URL('../../web/', import.meta.url);
 const STATIC = {
+  '/signup.js': ['signup.js', 'text/javascript'],
+  '/car3d.js': ['car3d.js', 'text/javascript'],
+  '/ops-team.js': ['ops-team.js', 'text/javascript'],
+  '/wallet.js': ['wallet.js', 'text/javascript'],
   '/': ['index.html', 'text/html'], '/rider': ['rider.html', 'text/html'], '/driver': ['driver.html', 'text/html'],
   '/styles.css': ['styles.css', 'text/css'], '/common.js': ['common.js', 'text/javascript'],
   '/rider.js': ['rider.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],
@@ -36,6 +46,10 @@ const STATIC = {
   '/company.js': ['company.js', 'text/javascript'], '/admin.js': ['admin.js', 'text/javascript'],
   '/widgets.js': ['widgets.js', 'text/javascript'],
   '/map.js': ['map.js', 'text/javascript'],
+  '/car.js': ['car.js', 'text/javascript'],
+  '/icons.js': ['icons.js', 'text/javascript'],
+  '/design': ['design.html', 'text/html'],
+  '/call.js': ['call.js', 'text/javascript'],
   '/account.js': ['account.js', 'text/javascript'],
   '/profile.js': ['profile.js', 'text/javascript'],
   '/shared.js': ['shared.js', 'text/javascript'],
@@ -47,7 +61,7 @@ const STATIC = {
   '/track': ['track.html', 'text/html'], '/track.js': ['track.js', 'text/javascript'],
 };
 const HEADERS = {
-  'content-security-policy': "default-src 'self'; img-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+  'content-security-policy': "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
   'cache-control': 'no-store',
@@ -94,9 +108,18 @@ export function createApp({
   accounts = new Accounts(() => platform.now()), trips = new Trips(platform, fleet, campaigns), save = () => {},
   documents = new Documents(platform), requireDocuments = true,
   sessionSecret = randomBytes(32), demoLogin = true, pool = createPool(platform, accounts, documents),
-  hub = new PartnerHub(platform), managed = new Managed(platform, fleet),
+  hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed),
 }) {
+  staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? null;
+  const users = createUsers({ platform, accounts, staff, documents });
+  const unblocked = platform.blocker;
+  platform.blocker = (d) => {
+    const s = staff.suspension('driver', d.id);
+    return s ? `Your account is suspended: ${s.reason}. Contact support.` : unblocked?.(d);
+  };
   documents.fleetHolds = (driverId) => managed.isManagedDriver(driverId);
+  documents.companyType = (id) => fleet.companies.get(id)?.type;
+  platform.brandOf = (driver) => brandOf(driver, { platform, fleet, managed });
   managed.phoneOf = (driverId) => accounts.forSubject('driver', driverId)?.phone ?? null;
   if (requireDocuments) {
     // Also covers anyone approved before documents were required. Partners vouch for their own.
@@ -113,12 +136,15 @@ export function createApp({
   function checkAdminKey(key) {
     adminFailures = adminFailures.filter((t) => platform.now() - t < 600_000);
     if (adminFailures.length >= 10) throw new AppError(429, 'too_many', 'Too many attempts, try again later');
-    if (!adminKey || !safeEqual(key ?? '', adminKey)) {
+    const member = adminKey && safeEqual(key ?? '', adminKey) ? OWNER : staff.signIn(key);
+    if (!member) {
       adminFailures.push(platform.now());
       signInLog('failed sign-in to');
-      throw new AppError(401, 'unauthorised', 'Wrong admin key');
+      throw new AppError(401, 'unauthorised', 'Wrong access key');
     }
     signInLog('signed in to');
+    fleet.audit.at(-1).by = member.name;
+    return member;
   }
 
   const mac = (s) => createHmac('sha256', sessionSecret).update(s).digest('base64url');
@@ -126,6 +152,11 @@ export function createApp({
   const tokenFor = (role, id) => {
     const body = `${role}.${id}.${platform.now() + SESSION_MS}`;
     return `${body}.${mac(body)}`;
+  };
+
+  const signInStaff = (key) => {
+    const member = checkAdminKey(key);
+    return tokenFor('admin', member === OWNER ? OWNER.id : `${member.id}~${member.version}`);
   };
 
   function session(req, ...roles) {
@@ -142,6 +173,21 @@ export function createApp({
     }
     if (accounts.deleted.has(id)) throw new AppError(401, 'unauthorised', 'This account was deleted');
     if (!roles.includes(role)) throw new AppError(403, 'forbidden', 'Wrong account type');
+    if (role === 'admin') {
+      const member = staff.session(...id.split('~'));
+      if (!member) throw new AppError(401, 'unauthorised', 'Sign in again');
+      const areas = areasOf(member);
+      const area = areaFor(req.method, new URL(req.url, 'http://local').pathname);
+      if (area && !areas.includes(area)) throw new AppError(403, 'forbidden', 'Your role cannot do this');
+      req.actor = member.name;
+      return { role, id: member.id, name: member.name, areas, memberRole: member.role };
+    }
+    // A suspended rider keeps their history, support and SOS, but cannot book.
+    if (role === 'rider' && req.method === 'POST' && /^\/v1\/(orders$|quotes|shared\/|parcels\/)/.test(new URL(req.url, 'http://local').pathname)) {
+      const s = staff.suspension('rider', id);
+      if (s) throw new AppError(403, 'suspended', `Your account is suspended: ${s.reason}. Contact support.`);
+    }
+    if (role === 'driver' && /\/respond$/.test(req.url) && staff.suspension('driver', id)) throw new AppError(403, 'suspended', 'Your account is suspended. Contact support.');
     return { role, id, staffRole: role === 'company' ? 'owner' : undefined, actor: role === 'company' ? 'owner' : undefined };
   }
 
@@ -159,9 +205,11 @@ export function createApp({
   }
 
   // Adds who else is in the car to a shared ride.
+  const calls = createCalls(platform, accounts);
   const rideView = (order, role) => {
     const view = platform.view(order, role);
     if (order.shared && role === 'rider') view.pool = pool.riderView(order);
+    if (role === 'rider' && view.driver && documents.carPhoto(order.driverId)) view.driver.photo = true;
     return view;
   };
 
@@ -173,8 +221,9 @@ export function createApp({
     if (state.shared.request) state.shared.request.net = platform.preview(platform.order(state.shared.request.orderId), platform.driver(driverId)).driverNet - fleet.commissionFor(driverId, state.shared.request.fareKobo);
     if (state.offer) state.offer.planCommissionKobo = fleet.commissionFor(driverId, state.offer.fareKobo);
     state.unrated = trips.pendingRating(driverId);
+    state.signUp = signUpSteps(platform.driver(driverId), fleet, documents, requireDocuments);
     const d = platform.driver(driverId);
-    Object.assign(state.driver, { features: d.features, deliveries: d.deliveries, companyVehicle: !!fleet.activeContract(driverId) });
+    Object.assign(state.driver, { make: d.make, model: d.model, color: d.color, features: d.features, deliveries: d.deliveries, companyVehicle: !!fleet.activeContract(driverId) });
     return state;
   }
 
@@ -183,6 +232,7 @@ export function createApp({
     const d = platform.addDriver({
       name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, rangeKm: body.rangeKm,
       hasVehicle: body.needsVehicle !== true, features: body.features, deliveries: body.deliveries,
+      make: body.make, model: body.model, color: body.color,
       licenceNo: body.licenceNo, ninLast4: body.ninLast4, verified: false,
       partnerId: platform.partners[body.partnerId]?.secret && !platform.testing(body.partnerId) ? body.partnerId : null,
     });
@@ -200,25 +250,58 @@ export function createApp({
     fleet.activity.push({ companyId: who.id, by: who.actor, action: path.replace('/v1/company/', '').replace(/\/[\w-]{36}/g, ''), at: platform.now() });
   }
 
-  async function readFileBody(req) {
-    const tooLarge = () => new AppError(413, 'too_large', 'The file must be 5 MB or smaller');
-    if (Number(req.headers['content-length']) > MAX_BYTES) throw tooLarge();
+  async function readFileBody(req, limit = MAX_BYTES) {
+    const tooLarge = () => new AppError(413, 'too_large', `The file must be ${limit / 1024 / 1024} MB or smaller`);
+    if (Number(req.headers['content-length']) > limit) throw tooLarge();
     const chunks = [];
     let size = 0;
     for await (const chunk of req) {
       size += chunk.length;
-      if (size > MAX_BYTES) throw tooLarge();
+      if (size > limit) throw tooLarge();
       chunks.push(chunk);
     }
     return Buffer.concat(chunks);
   }
 
   async function api(req, path, query) {
+    if (req.method === 'POST' && path === '/v1/parcels/media') {
+      const who = session(req, 'rider');
+      const item = documents.addMedia(who.id, await readFileBody(req, MAX_VIDEO_BYTES));
+      return { id: item.id, mime: item.mime };
+    }
+    const route0 = `${req.method} ${path}`;
+    if (req.method === 'POST' && path === '/v1/company/brand/logo') {
+      const who = session(req, 'company');
+      if (who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can change the brand');
+      const bytes = await readFileBody(req, 1024 * 1024);
+      const item = documents.saveCarMedia(who.id, bytes);
+      if (!item.mime.startsWith('image/')) throw new AppError(400, 'bad_file', 'Upload a PNG or JPEG logo');
+      fleet.setBrand(who.id, { logo: item });
+      logStaff(req, path);
+      return { ok: true };
+    }
+    if (route0 === 'POST /v1/company/brand') {
+      const who = session(req, 'company');
+      if (who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can change the brand');
+      const color = JSON.parse((await readBody(req)) || '{}').color;
+      fleet.setBrand(who.id, { color: String(color) });
+      logStaff(req, path);
+      return { ok: true };
+    }
+    let upload;
+    if (req.method === 'POST' && (upload = path.match(/^\/v1\/company\/vehicles\/([\w-]+)\/media$/))) {
+      const who = session(req, 'company');
+      if (!staffMay(who.staffRole, path)) throw new AppError(403, 'forbidden', 'Your role cannot upload photos');
+      const bytes = await readFileBody(req, MAX_VIDEO_BYTES);
+      const item = fleet.addVehicleMedia(who.id, upload[1], () => documents.saveCarMedia(who.id, bytes));
+      logStaff(req, path);
+      return item;
+    }
     if (req.method === 'POST' && path === '/v1/documents') {
       const who = session(req, 'rider', 'driver', 'company');
       if (who.role === 'rider' && !accounts.forSubject('rider', who.id)) throw new AppError(403, 'sign_in', 'Sign in with your phone number first');
       if (who.role === 'company' && !['owner', 'manager'].includes(who.staffRole)) throw new AppError(403, 'forbidden', 'Your role cannot upload documents');
-      const doc = documents.upload(who.role, who.id, { type: query.get('type'), expiresOn: query.get('expires') }, await readFileBody(req));
+      const doc = documents.upload(who.role, who.id, { type: query.get('type'), expiresOn: query.get('expires') }, await readFileBody(req, query.get('type') === 'vehicle_video' ? MAX_VIDEO_BYTES : MAX_BYTES));
       return { id: doc.id, status: doc.status };
     }
     const raw = req.method === 'POST' ? await readBody(req) : '';
@@ -256,7 +339,14 @@ export function createApp({
     }
 
     // Comes first: it stops a car owner changing what our team is managing.
-    const team = await managedRoutes({ req, path, body, managed, session, tokenFor });
+    // Audit entries made while handling a desk request carry the person's name. Both calls do
+    // their work before returning, so no other request's entries can fall in between.
+    const signed = (from, result) => {
+      if (req.actor) for (const entry of fleet.audit.slice(from)) entry.by ??= req.actor;
+      return result;
+    };
+    let mark = fleet.audit.length;
+    const team = await signed(mark, managedRoutes({ req, path, body, managed, session, tokenFor }));
     if (team !== undefined) return team;
 
     const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES });
@@ -271,7 +361,8 @@ export function createApp({
     const own = await accountRoutes({ req, path, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin });
     if (own !== undefined) return own;
 
-    const extra = await fleetRoutes({ req, path, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, checkAdminKey });
+    mark = fleet.audit.length;
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, wallet }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
@@ -280,7 +371,25 @@ export function createApp({
     if (route === 'POST /v1/quotes') return platform.quote(session(req, 'rider').id, body);
     if (route === 'POST /v1/orders') {
       const { id } = session(req, 'rider');
-      return platform.view(platform.createOrder(id, body, req.headers['idempotency-key']), 'rider');
+      const media = documents.ownMedia(id, body.parcel?.mediaId);
+      if (platform.quotes.get(body.quoteId)?.mode === 'delivery' && !media) {
+        throw new AppError(400, 'bad_parcel', 'Add a photo or video of the package');
+      }
+      const order = platform.createOrder(id, body, req.headers['idempotency-key']);
+      if (media && order.parcel && !order.parcel.media) {
+        order.parcel.media = { id: media.id, mime: media.mime };
+        media.orderId = order.id;
+      }
+      return platform.view(order, 'rider');
+    }
+    if ((m = path.match(/^\/v1\/orders\/([\w-]+)\/call(?:\/(answer|end))?$/))) {
+      const who = session(req, 'rider', 'driver');
+      const order = platform.order(m[1]);
+      if ((who.role === 'rider' ? order.riderId : order.driverId) !== who.id) throw new AppError(403, 'not_yours', 'Not your ride');
+      if (req.method === 'GET' && !m[2]) return calls.state(order, who.role);
+      if (req.method === 'POST' && !m[2]) return calls.start(order, who.role, body.offer);
+      if (req.method === 'POST' && m[2] === 'answer') return calls.answer(order, who.role, body.callId, body.answer);
+      if (req.method === 'POST') return calls.end(order, body.callId);
     }
     if ((m = path.match(/^\/v1\/orders\/([\w-]+)(?:\/(\w+))?$/))) {
       const [, orderId, action] = m;
@@ -340,6 +449,43 @@ export function createApp({
         res.writeHead(200, { ...HEADERS, 'content-type': file.mime, 'content-disposition': 'attachment' });
         return res.end(file.bytes);
       }
+      // A company's logo is public: it is painted on its cars on every rider's map.
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/brands\/([\w-]+)\/logo$/))) {
+        const company = fleet.companies.get(m[1]);
+        const logo = company?.status === 'VERIFIED' ? company.brand?.logo : null;
+        if (!logo) throw new AppError(404, 'not_found', 'File not found');
+        res.writeHead(200, { ...HEADERS, 'content-type': logo.mime, 'content-disposition': 'attachment' });
+        return res.end(documents.files.get(logo.id));
+      }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/vehicles\/([\w-]+)\/media\/([\w-]+)$/))) {
+        const who = session(req, 'signup', 'driver', 'company');
+        const vehicle = fleet.vehicles.get(m[1]);
+        const item = vehicle?.media?.find((x) => x.id === m[2]);
+        // A company sees its own cars; drivers see cars that are on offer.
+        if (!item || (who.role === 'company' ? vehicle.companyId !== who.id : !fleet.freeCars().some((c) => c.id === vehicle.id))) throw new AppError(404, 'not_found', 'File not found');
+        res.writeHead(200, { ...HEADERS, 'content-type': item.mime, 'content-disposition': 'attachment' });
+        return res.end(documents.files.get(item.id));
+      }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/orders\/([\w-]+)\/media$/))) {
+        const who = session(req, 'rider', 'driver');
+        const order = platform.order(m[1]);
+        // The sender, the courier being asked, and the courier carrying it. Nobody else.
+        const allowed = who.role === 'rider' ? order.riderId === who.id
+          : (order.state === 'SEARCHING' && order.offer?.driverId === who.id) || (order.driverId === who.id && ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'].includes(order.state));
+        if (!allowed || !order.parcel?.media) throw new AppError(404, 'not_found', 'File not found');
+        const file = documents.openMedia(order.parcel.media.id);
+        res.writeHead(200, { ...HEADERS, 'content-type': file.mime, 'content-disposition': 'attachment' });
+        return res.end(file.bytes);
+      }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/orders\/([\w-]+)\/car-photo$/))) {
+        const who = session(req, 'rider');
+        const order = platform.order(m[1]);
+        const photo = order.riderId === who.id && ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'].includes(order.state) && documents.carPhoto(order.driverId);
+        if (!photo) throw new AppError(404, 'not_found', 'File not found');
+        const file = documents.open('admin', null, photo.id);
+        res.writeHead(200, { ...HEADERS, 'content-type': file.mime, 'content-disposition': 'attachment' });
+        return res.end(file.bytes);
+      }
       const result = JSON.stringify(await api(req, path, url.searchParams));
       if (req.method === 'POST') save();
       send(200, 'application/json', result);
@@ -367,23 +513,29 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const accounts = new Accounts(() => platform.now());
   const trips = new Trips(platform, fleet, campaigns);
   // DATA_FILE='' keeps everything in memory.
-  const file = process.env.DATA_FILE ?? fileURLToPath(new URL('../../../data/junction.json', import.meta.url));
+  const file = process.env.DATA_FILE ?? fileURLToPath(new URL('../../../data/junction.db', import.meta.url));
   const documents = new Documents(platform, file ? diskFiles(join(dirname(file), 'uploads'), process.env.DOCUMENT_KEY || localKey(join(dirname(file), 'document.key'))) : undefined);
   const pool = createPool(platform, accounts, documents);
   const hub = new PartnerHub(platform, file ? process.env.DOCUMENT_KEY || localKey(join(dirname(file), 'document.key')) : undefined);
   const managed = new Managed(platform, fleet);
-  const store = file ? createStore(file, { platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed }) : null;
+  const staff = new Staff(platform);
+  const wallet = new Wallet(platform, fleet, managed);
+  const store = file ? createStore(file, { platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet }) : null;
   const restored = store?.load() ?? false;
   if (demo && !restored) {
     seedBots(platform);
     seedCompany(fleet);
   }
+  if (demo) seedRentPlan(fleet);
   if (demo) managed.seedDemo();
   // Demo bots saved before shared rides existed would otherwise never take one.
   for (const d of platform.drivers.values()) if (demo && d.bot) d.shared ??= ['economy', 'comfort', 'keke'].includes(d.vehicleClass);
+  for (const d of platform.drivers.values()) if (demo && d.bot && !d.make) Object.assign(d, DEMO_LOOKS[d.plate]);
+  // Two demo cars stand in for cars under our management.
+  for (const d of platform.drivers.values()) if (demo && d.bot && ['ABJ-505-EV', 'ABJ-303-JN'].includes(d.plate)) d.care = true;
   const save = () => store?.save();
   setInterval(save, 5000).unref();
-  process.on('SIGINT', () => { save(); process.exit(0); });
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { save(); store?.close(); process.exit(0); });
   const adminKey = process.env.ADMIN_KEY || randomBytes(9).toString('base64url');
   setInterval(() => {
     platform.tick();
@@ -393,7 +545,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }, 1000).unref();
   const port = Number(process.env.PORT) || 4173;
   // Local only by default: the demo login must not be reachable from a network.
-  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
+  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
     console.log(`Junction on http://localhost:${port}${demo ? ' (demo drivers on)' : ''}`);
     if (!process.env.ADMIN_KEY) console.log(`Admin key for this run: ${adminKey}`);
   });

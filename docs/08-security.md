@@ -41,4 +41,27 @@ Severity 1 (safety or data breach): page on-call and safety lead, contain within
 
 ## 5. Prototype limits (do not deploy publicly)
 
-Sign-in codes are shown on screen instead of sent by SMS, so phone numbers are not proven; sessions last 30 days, are kept in browser storage and cannot be revoked from the server; personal data is saved unencrypted in `data/junction.json`; uploaded identity documents are encrypted with a key that sits beside the data unless `DOCUMENT_KEY` is set, and are not virus-scanned; car chat is stored unencrypted and unmoderated; operations share one admin key, so the audit log cannot name the person, and it sits in the same editable data file; live operations shows driver and rider phone numbers; a follow link works for anyone holding it (location only while the trip runs); no automatic identity checks; no TLS; rate limits only on admin sign-in and the assistant; account deletion keeps trip money records and does not reach backups; no retention schedule; SOS shows on the admin and company screens, but no one is paged or guaranteed to be watching.
+Sign-in codes are shown on screen instead of sent by SMS, so phone numbers are not proven; sessions last 30 days, are kept in browser storage and cannot be revoked from the server; personal data is saved unencrypted in the database `data/junction.db` (and in `junction.json.imported` until that old copy is deleted); uploaded identity documents are encrypted with a key that sits beside the data unless `DOCUMENT_KEY` is set, and are not virus-scanned; car chat is stored unencrypted and unmoderated; operations share one admin key, so the audit log cannot name the person, and it sits in the same editable database; live operations shows driver and rider phone numbers; a follow link works for anyone holding it (location only while the trip runs); no automatic identity checks; no TLS; rate limits only on admin sign-in and the assistant; account deletion keeps trip money records and does not reach backups; no retention schedule; SOS shows on the admin and company screens, but no one is paged or guaranteed to be watching.
+
+## Calls between passenger and driver
+
+- In-app calls: only a passenger and their driver while the ride is running. On a shared ride each passenger can call the driver and the driver can call each passenger, one call at a time; passengers cannot call each other. The server passes the connection details and never carries or records the sound. Production needs STUN and TURN servers (`ICE_SERVERS`, with credentials) for calls across mobile networks.
+- Phone calls: the prototype shows the real number, only while a driver is on the ride, and never on a shared ride. Before launch this must go through a number-masking provider.
+
+## Operations team access (implemented)
+
+Each team member signs in with their own access key. Only a hash of the key is stored, and it is shown once. The server checks the role on every request, and removing access, changing a role or issuing a new key ends earlier sign-ins at once. The audit log records who did what.
+
+| Role | Can open |
+|---|---|
+| Administrator | Everything, including staff |
+| Verification officer | Documents, company and driver verification, user list |
+| Safety and support | SOS, trip reports, support, live trips, suspend and restore accounts |
+| Fleet manager | Managed fleet |
+| Finance | Managed fleet (view), payments, pricing |
+
+The key the server prints is the owner key, for first setup and recovery. In production set ADMIN_KEY, keep it offline and give each person their own key.
+
+A suspended rider cannot book but keeps history, support and SOS. A suspended driver goes offline and gets no offers; a trip already accepted is finished. Suspension follows the phone number, so re-registering does not lift it.
+
+Not yet in place: two-factor sign-in for staff, and key expiry.

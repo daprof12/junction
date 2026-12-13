@@ -149,11 +149,15 @@ test('fleet records survive a restart', () => {
   x.managed.requestCover(x.car.id, { cover: 'third_party' });
   const dir = mkdtempSync(join(tmpdir(), 'junction-'));
   const parts = (platform, fleet, managed) => ({ platform, fleet, managed });
-  createStore(join(dir, 'data.json'), parts(x.platform, x.fleet, x.managed)).save();
+  const before = createStore(join(dir, 'data.db'), parts(x.platform, x.fleet, x.managed));
+  before.save();
+  before.close();
   const platform = new Platform();
   const fleet = new Fleet(platform);
   const managed = new Managed(platform, fleet);
-  createStore(join(dir, 'data.json'), parts(platform, fleet, managed)).load();
+  const after = createStore(join(dir, 'data.db'), parts(platform, fleet, managed));
+  after.load();
+  after.close();
   assert.equal(managed.agreements.get(x.agreement.id).status, 'ACTIVE');
   assert.equal(managed.vendors.size, 2);
   assert.equal(managed.policies.size, 1);

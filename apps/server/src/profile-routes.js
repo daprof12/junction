@@ -16,7 +16,7 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
   let m;
 
   if (route === 'GET /v1/documents') {
-    const who = session(req, 'driver', 'company');
+    const who = session(req, 'rider', 'driver', 'company');
     return documents.status(who.role, who.id);
   }
 
@@ -48,7 +48,8 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
       throw new AppError(409, 'has_contract', 'End your work contract with the company first');
     }
     platform.erasePerson(who.role, who.id);
-    if (who.role === 'driver') documents.removeAll('driver', who.id);
+    documents.removeAll(who.role, who.id);
+    if (who.role === 'rider') documents.removeMedia(who.id);
     accounts.erase(who.role, who.id);
     return { ok: true };
   }
@@ -64,6 +65,11 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
     if (route === 'POST /v1/company/staff') return accounts.invite(who.id, body);
     if ((m = match('POST', /^\/v1\/company\/staff\/([\w-]+)\/remove$/))) return accounts.removeStaff(who.id, m[1]);
     if ((m = match('POST', /^\/v1\/company\/vehicles\/([\w-]+)\/update$/))) return fleet.editVehicle(who.id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/vehicles\/([\w-]+)\/media\/remove$/))) {
+      // The file is only unlinked: a car's pictures are not personal data.
+      fleet.removeVehicleMedia(who.id, m[1], body.mediaId);
+      return { ok: true };
+    }
     if ((m = match('POST', /^\/v1\/company\/vehicles\/([\w-]+)\/retire$/))) return fleet.retireVehicle(who.id, m[1]);
     if ((m = match('POST', /^\/v1\/company\/plans\/([\w-]+)\/close$/))) return fleet.closePlan(who.id, m[1]);
   }

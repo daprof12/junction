@@ -136,7 +136,7 @@ test('HTTP: admin key, role separation, review flow, blurred live cars', async (
 
   const rider = (await call('POST', '/v1/sessions', { role: 'rider' })).data.token;
   const cars = (await call('GET', '/v1/cars', null, rider)).data;
-  assert.deepEqual(Object.keys(cars[0]).sort(), ['deliveries', 'ev', 'features', 'lat', 'lng', 'operatorName', 'ref', 'vehicleClass']);
+  assert.deepEqual(Object.keys(cars[0]).sort(), ['brand', 'color', 'deliveries', 'ev', 'features', 'lat', 'lng', 'make', 'model', 'operatorName', 'ref', 'vehicleClass']);
   assert.equal(cars[0].lat, 9.077);
 
   await call('POST', '/v1/sos', {}, driver.data.token);

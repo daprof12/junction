@@ -526,6 +526,7 @@ export class Managed {
     if (list.some((x) => x.ref === reference)) return this.statement(a);
     const value = amount(amountKobo, 'Amount');
     if (value > this.statement(a).owedToOwnerKobo) throw new AppError(400, 'overpaid', 'That is more than we owe this owner');
+    this.canPayOwner?.(a.companyId, value);
     this.payouts.set(a.id, [...list, { ref: reference, amountKobo: value, at: this.now() }]);
     this.#log('operations', 'recorded a payment to a car owner', 'company', a.companyId, reference);
     return this.statement(a);
@@ -598,7 +599,7 @@ export class Managed {
           ? data.vehicles.filter((v) => !v.managed && ['AVAILABLE', 'ASSIGNED'].includes(v.status)).map((v) => ({ id: v.id, plate: v.plate, model: v.model })) : [],
         freeCars: data.vehicles.filter((v) => v.managed && v.status === 'AVAILABLE').map((v) => ({ id: v.id, plate: v.plate })),
         plans: data.plans.filter((x) => x.open).map((x) => ({ id: x.id, title: x.title })),
-        applications: a.status === 'ACTIVE' ? data.applications.map((x) => ({ id: x.id, name: x.driver.name, verified: x.driver.verified, title: x.terms.title, screening: x.screening })) : [],
+        applications: a.status === 'ACTIVE' ? data.applications.map((x) => ({ id: x.id, name: x.driver.name, verified: x.driver.verified, title: x.terms.title, screening: x.screening, signUp: x.driver.signUp, vehicleId: x.vehicleId })) : [],
       };
     });
     return {

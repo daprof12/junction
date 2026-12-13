@@ -1,5 +1,24 @@
 // Operations screens: live trips, prices, partners and the audit log.
-import { $, api, button, card, el, h2, naira, p, row } from '/common.js';
+import { $, api, board, button, card, el, empty, h2, naira, p, panel, row, stats } from '/common.js';
+
+// Sends a waiting or accepted trip to a driver the dispatcher picks.
+function assignBox(token, trip, done) {
+  const box = el('div');
+  const reason = reasonInput('Reason for assigning by hand');
+  const open = button(trip.state === 'SEARCHING' ? 'Assign a driver' : 'Give to another driver', async () => {
+    const drivers = await api(`/v1/admin/trips/${trip.id}/drivers`, { token });
+    if (!drivers.length) return box.replaceChildren(empty('No free driver can take this trip right now.'));
+    const pick = el('select', {}, ...drivers.map((d) => el('option', { value: d.id, textContent: `${d.name} · ${d.plate} · ${d.km} km` })));
+    pick.setAttribute('aria-label', 'Driver');
+    box.replaceChildren(pick, reason, button('Send request', async () => {
+      await api(`/v1/admin/trips/${trip.id}/assign`, { method: 'POST', token, body: { driverId: pick.value, reason: reason.value } });
+      await done();
+    }, 'primary'), button('Close', () => box.replaceChildren(open)));
+    pick.focus();
+  });
+  box.append(open);
+  return box;
+}
 import { createMap, roadKm } from '/map.js';
 import { field } from '/widgets.js';
 
@@ -13,7 +32,7 @@ const reasonInput = (label) => {
 };
 
 // The map is built once, so the camera and zoom stay put while numbers refresh.
-export function liveScreen(token) {
+export function liveScreen(token, mayAssign) {
   const counts = el('div');
   const list = el('div');
   const mapBox = el('div', { className: 'stage' });
@@ -30,28 +49,29 @@ export function liveScreen(token) {
       vehicles: data.drivers.map((d) => ({ ...d, role: d.busy ? 'assigned' : undefined, label: `${d.name}, ${d.plate}, ${d.busy ? 'busy' : 'free'}` })),
     });
     const c = data.counts;
-    counts.replaceChildren(card(
-      row('Drivers online', `${c.online} (${c.free} free)`), row('Waiting for a driver', String(c.searching)), row('Trips under way', String(c.underway)),
-      row('Open alerts', String(c.alerts)), row('Completed today', String(c.completedToday)), row('No driver found today', String(c.noDriverToday)),
-      row('Fares today', naira(c.faresTodayKobo)), row('Platform fees today', naira(c.feesTodayKobo))));
+    counts.replaceChildren(stats([
+      ['Drivers online', c.online], ['Free drivers', c.free], ['Waiting for a driver', c.searching, c.searching > 0], ['Trips under way', c.underway],
+      ['Open alerts', c.alerts, c.alerts > 0], ['Completed today', c.completedToday], ['No driver found today', c.noDriverToday],
+      ['Fares today', naira(c.faresTodayKobo)], ['Platform fees today', naira(c.feesTodayKobo)]]));
     // Redraw the list only when it changes, so a typed reason is not lost.
     const next = JSON.stringify(data.trips);
-    if (next === key || list.contains(document.activeElement) && document.activeElement.matches('input')) return;
+    if (next === key || list.querySelector('select') || list.contains(document.activeElement) && document.activeElement.matches('input')) return;
     key = next;
-    list.replaceChildren(h2(`Trips now (${data.trips.length})`), ...(data.trips.length ? data.trips.map((t) => {
+    list.replaceChildren(panel('Trips now', data.trips.map((t) => {
       const reason = reasonInput(`Reason for cancelling the trip to ${t.to}`);
       return card(h2(`${t.from} → ${t.to}`), t.flag ? p(t.flag, 'warn') : null,
         p(`${STATE[t.state]} for ${t.stateMin} min · ${t.shared ? 'shared seat' : t.mode} · ${naira(t.fareKobo)}`, 'muted'),
         p(t.driverName ? `${t.driverName} · ${t.plate}` : 'No driver yet'),
+        mayAssign && !t.shared && t.state !== 'IN_PROGRESS' ? assignBox(token, t, async () => { key = ''; await update(); }) : null,
         el('details', {}, el('summary', { textContent: 'Contact or cancel' }), call(t.driverPhone, 'driver'), call(t.riderPhone, 'rider'),
           t.state === 'IN_PROGRESS' ? p('A trip with someone on board cannot be cancelled here. Call them.', 'muted') : reason,
           t.state === 'IN_PROGRESS' ? null : button('Cancel trip, no fee', async () => {
             await api(`/v1/admin/trips/${t.id}/cancel`, { method: 'POST', token, body: { reason: reason.value } });
             await update();
           }, 'danger')));
-    }) : [card(p('No trips at the moment.', 'muted'))]));
+    }), 'No trips at the moment. Booked rides and deliveries show here as they happen.'));
   };
-  return { node: el('div', {}, mapBox, counts, list), update };
+  return { node: el('div', {}, counts, mapBox, list), update };
 }
 
 const naira2kobo = (input) => Math.round(Number(input.value) * 100);
@@ -73,8 +93,8 @@ export async function pricingScreen(token, saved) {
   const reason = reasonInput('Reason for the price change');
   return el('div', {},
     p('Changes apply to bookings made from now on. Trips already booked keep their price and fees.', 'muted'),
-    ...fields.map((f) => f.node),
-    card(h2('Fees'),
+    board(panel('Ride types', fields.map((f) => f.node), 'No ride types.'),
+    el('section', { className: 'panel' }, h2('Fees'),
       ...field('own', `Platform fee on Junction rides, % (at most ${percent(t.capBps)})`, own),
       ...field('network', 'Platform fee when a partner is involved, %', network),
       ...field('share', 'Shared seat, % of the solo fare (30 to 80)', share),
@@ -87,7 +107,7 @@ export async function pricingScreen(token, saved) {
           sharePct: Number(share.value), cancelFeeKobo: naira2kobo(cancelFee), reason: reason.value,
         } });
         await saved();
-      }, 'primary')));
+      }, 'primary'))));
 }
 
 let shownKeys = null;
@@ -117,7 +137,7 @@ export async function partnersScreen(token, saved) {
   return el('div', {},
     p('Suspending stops new offers to their drivers and blocks their API. Trips already under way finish.', 'muted'),
     keysBox(), addPartnerForm(token, saved),
-    ...list.map((x) => {
+    panel('Partner apps', list.map((x) => {
       const supply = number(percent(x.supplyBps));
       const demand = number(percent(x.demandBps));
       const reason = reasonInput(`Reason for changing ${x.name}`);
@@ -142,7 +162,7 @@ export async function partnersScreen(token, saved) {
             button('New portal key', () => post('/keys', { portalOnly: true })),
             button('Replace all keys', () => post('/keys'), 'danger')]),
           button(x.suspended ? 'Resume' : 'Suspend', () => send({ suspended: !x.suspended }), x.suspended ? '' : 'danger')));
-    }));
+    }), 'No partner apps yet. Add one above.', 'grid'));
 }
 
 export async function auditScreen(token) {
@@ -156,9 +176,9 @@ export async function auditScreen(token) {
     list.replaceChildren(...(found.length ? found.map((x) => card(
       el('strong', { textContent: `${x.action} ${x.kind}${x.about ? ` · ${x.about}` : ''}` }),
       p(`${when(x.at)} · ${x.by}`, 'muted'), x.detail ? p(x.detail) : null, x.reason ? p(`Reason: ${x.reason}`, 'muted') : null))
-      : [card(p('Nothing matches.', 'muted'))]));
+      : [empty('Nothing matches.')]));
   };
   search.oninput = draw;
   draw();
-  return el('div', {}, p('The latest 200 entries. Entries cannot be edited here.', 'muted'), search, list);
+  return el('div', { className: 'panel' }, p('The latest 200 entries. Entries cannot be edited here.', 'muted'), search, list);
 }

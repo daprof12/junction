@@ -115,8 +115,8 @@ export class Pool {
     const { solo, fare } = this.#price(vehicleClass, km, seats);
     const order = p.open({
       riderId, sourcePartner: null, pickup: from, dropoff: to, km, vehicleClass, fareKobo: fare, estimateKobo: solo,
-      payment: body.payment === 'transfer' ? 'transfer' : 'cash', mode: 'ride', requirements: [], parcel: null, operator: undefined,
-      shared: true, seats, groupId: null, verifiedOnly: body.verifiedOnly === true, quiet: body.quiet === true,
+      payment: p.payMethod(riderId, body.payment, fare), mode: 'ride', requirements: [], parcel: null, operator: undefined,
+      shared: true, seats, groupId: null, verifiedOnly: body.verifiedOnly === true,
     });
     p.idem.set(key, order.id);
     this.#place(order);
@@ -253,7 +253,7 @@ export class Pool {
   // ---- what each person sees ----
   #person(o) {
     const who = this.identity(o.riderId);
-    return { name: first(who?.name), rating: this.riderRating(o.riderId), idVerified: !!who?.verified, seats: o.seats, quiet: !!o.quiet };
+    return { name: first(who?.name), rating: this.riderRating(o.riderId), idVerified: !!who?.verified, seats: o.seats };
   }
 
   // A passenger sees who shares the car, never where the others live or are going.
@@ -294,15 +294,20 @@ export class Pool {
 
   // ---- in the car ----
   #chatGroup(role, order) {
-    if (!order.shared || !RIDING.includes(order.state)) throw new AppError(409, 'no_chat', 'Chat is open only during a shared ride');
-    return this.groups.get(order.groupId);
+    if (order.shared && RIDING.includes(order.state)) return this.groups.get(order.groupId);
+    // A ride of your own: a line to your driver, unless one side is in another company's app and could not read it.
+    const outside = order.shared || order.sourcePartner || this.platform.drivers.get(order.driverId)?.viaPartnerApi;
+    if (outside || !RIDING.includes(order.state)) throw new AppError(409, 'no_chat', 'Messages are open only while a driver is on your ride');
+    order.messages ??= [];
+    return { messages: order.messages, driverId: order.driverId };
   }
 
   // A passenger reads messages sent since they joined, not earlier ones.
   chat(role, order) {
     const group = this.#chatGroup(role, order);
     const me = role === 'driver' ? 'driver' : order.riderId;
-    const since = role === 'driver' ? 0 : order.acceptedAt;
+    // After a change of driver, neither side sees what was said to the one before.
+    const since = role === 'driver' && order.shared ? 0 : order.acceptedAt;
     return group.messages.filter((m) => m.at >= since).slice(-30).map((m) => ({ name: m.name, text: m.text, at: m.at, mine: m.from === me }));
   }
 

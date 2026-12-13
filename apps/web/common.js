@@ -1,4 +1,6 @@
 // Shared helpers. All text goes through textContent, never innerHTML.
+import { icon } from '/icons.js';
+
 export const $ = (id) => document.getElementById(id);
 
 export function el(tag, props = {}, ...children) {
@@ -9,6 +11,34 @@ export function el(tag, props = {}, ...children) {
 
 export const naira = (kobo) => '₦' + (kobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 });
 
+const OFFLINE = 'No connection. We will keep trying.';
+globalThis.document?.addEventListener('click', (e) => { if (e.target.id === 'error') e.target.textContent = ''; });
+
+// The corner arrow goes back one step when the screen has one (marked data-back), else to the start page.
+globalThis.document?.addEventListener('click', (e) => {
+  if (!e.target.closest('a.back')) return;
+  const steps = [...document.querySelectorAll('[data-back]')].filter((n) => !n.parentElement.closest('[hidden]'));
+  // A step on screen comes before the section switcher.
+  const step = steps.find((n) => !n.closest('.bottomnav, .tabs')) ?? steps[0];
+  if (!step) return;
+  e.preventDefault();
+  step.click();
+});
+
+// Marks a control as the way back from the current step.
+export const backStep = (node) => {
+  node.dataset.back = '';
+  return node;
+};
+
+// Enter presses the main button. Only for sign-in forms, where there is nothing to approve by accident.
+export function submitOnEnter(box) {
+  box.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target.matches('input')) box.querySelector('button.primary:not([disabled])')?.click();
+  });
+  return box;
+}
+
 export async function api(path, { method = 'GET', body, token, headers = {} } = {}) {
   let res;
   try {
@@ -18,8 +48,10 @@ export async function api(path, { method = 'GET', body, token, headers = {} } = 
       body: body && JSON.stringify(body),
     });
   } catch {
-    throw new Error('No connection. We will keep trying.');
+    throw new Error(OFFLINE);
   }
+  // The connection is back.
+  if ($('error')?.textContent === OFFLINE) $('error').textContent = '';
   const data = await res.json();
   if (!res.ok) throw Object.assign(new Error(data.error.message), { status: res.status });
   return data;
@@ -30,23 +62,61 @@ export function button(text, action, className = '') {
   const b = el('button', { type: 'button', textContent: text, className });
   b.onclick = async () => {
     b.disabled = true;
+    b.classList.add('busy');
+    b.setAttribute('aria-busy', 'true');
     $('error').textContent = '';
     try { await action(); } catch (e) { $('error').textContent = e.message; }
     b.disabled = false;
+    b.classList.remove('busy');
+    b.removeAttribute('aria-busy');
   };
   return b;
 }
 
 // Re-render only when the content changes, so inputs keep what the user typed.
 let last = '';
-export function render(key, build) {
+let shown = '';
+// A new screen slides in; the same screen with new numbers changes quietly.
+export function render(key, build, screen = key.split(':')[0]) {
   if (key === last) return false;
   last = key;
-  $('view').replaceChildren(...build().filter(Boolean));
+  const view = $('view');
+  view.classList.remove('enter');
+  view.replaceChildren(...build().filter(Boolean));
+  if (screen !== shown) {
+    shown = screen;
+    void view.offsetWidth; // lets the animation start again
+    view.classList.add('enter');
+  }
   return true;
 }
+
+// Grey shapes where content is on its way.
+export const skeleton = (label = 'Loading') => {
+  const node = el('div', { className: 'skeleton' }, el('i'), el('i'), el('i'));
+  node.setAttribute('role', 'status');
+  node.setAttribute('aria-label', label);
+  return node;
+};
 
 export const card = (...children) => el('section', { className: 'card' }, ...children);
 export const p = (text, className = '') => el('p', { textContent: text, className });
 export const h2 = (text) => el('h2', { textContent: text });
 export const row = (a, b) => el('div', { className: 'row' }, el('span', { textContent: a }), el('span', { textContent: b }));
+
+// What will appear here, said plainly, so an empty screen never looks broken.
+export const empty = (text) => el('p', { className: 'empty' }, icon('check'), el('span', { textContent: text }));
+
+// A titled block with a count. With nothing in it, it says so.
+export function panel(title, items, whenEmpty, className = '') {
+  const list = items.filter(Boolean);
+  return el('section', { className: `panel ${className}` },
+    el('header', {}, h2(title), el('span', { className: 'count', textContent: String(list.length) })),
+    ...(list.length ? list : [empty(whenEmpty)]));
+}
+
+// Headline numbers: [label, value, needsAttention].
+export const stats = (items) => el('dl', { className: 'stats' }, ...items.map(([label, value, alert]) =>
+  el('div', { className: alert ? 'alert' : '' }, el('dt', { textContent: label }), el('dd', { textContent: String(value) }))));
+
+export const board = (...children) => el('div', { className: 'board' }, ...children.filter(Boolean));

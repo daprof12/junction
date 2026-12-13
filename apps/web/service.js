@@ -1,5 +1,5 @@
 // An insurer's or workshop's own desk: only the cars and work assigned to them.
-import { $, api, button, card, el, h2, naira, p, render, row } from '/common.js';
+import { $, api, board, button, card, el, h2, naira, p, panel, render, row, stats, submitOnEnter } from '/common.js';
 import { field } from '/widgets.js';
 
 let token = sessionStorage.getItem('service');
@@ -26,13 +26,15 @@ function signIn() {
   render('signin', () => {
     const name = el('input', { autocomplete: 'organization' });
     const key = el('input', { type: 'password', autocomplete: 'off' });
-    return [card(p('Junction operations gives you a portal key when your company is added.', 'muted'),
+    const box = submitOnEnter(card(h2('Sign in'), p('Junction operations gives you a portal key when your company is added.', 'muted'),
       ...field('sname', 'Company name', name), ...field('skey', 'Portal key', key),
       button('Sign in', async () => {
         token = (await api('/v1/service/session', { method: 'POST', body: { name: name.value, key: key.value.trim() } })).token;
         sessionStorage.setItem('service', token);
         await load();
-      }, 'primary'))];
+      }, 'primary')));
+    box.classList.add('narrow');
+    return [box];
   });
 }
 
@@ -84,18 +86,18 @@ function job(x) {
 async function load() {
   const d = await api('/v1/service/overview', { token });
   const owed = d.bills.filter((b) => !b.paidAt).reduce((n, b) => n + b.amountKobo, 0);
-  const list = (items, build) => (items.length ? items.map(build) : [p('None yet.', 'muted')]);
   render(JSON.stringify(d), () => [
-    card(h2(d.name), row('Cars assigned to you', String(d.cars.length)), row('Junction owes you', naira(owed))),
-    ...(d.kind === 'insurer'
-      ? [h2('Cover requests and policies'), ...list(d.policies, policy), h2('Claims'), ...list(d.claims, claim)]
-      : [h2('Jobs'), ...list(d.jobs, job)]),
-    h2('Your cars'),
-    ...list(d.cars, (c) => card(row(`${c.plate} · ${c.model}`, c.owner),
-      c.service ? p(`Next service at ${c.service.dueKm.toLocaleString('en-NG')} km or ${day(c.service.dueAt)}${c.service.overdue ? ' · DUE' : ''}`, c.service.overdue ? 'warn' : 'muted') : null)),
-    h2('Bills'),
-    ...list(d.bills, (b) => card(row(`${b.plate} · ${b.what}`, naira(b.amountKobo)),
-      p(b.paidAt ? `Paid ${day(b.paidAt)} · ${b.ref}` : `Due ${day(b.dueAt)}${b.overdue ? ' · overdue' : ''}`, b.overdue ? 'warn' : 'muted'))),
+    el('div', { className: 'who' }, el('h2', { textContent: d.name }), el('span', { className: 'badge', textContent: d.kind === 'insurer' ? 'Insurer' : 'Workshop' })),
+    stats([['Cars assigned to you', d.cars.length], ['Junction owes you', naira(owed)],
+      d.kind === 'insurer' ? ['Claims', d.claims.length] : ['Jobs', d.jobs.length]]),
+    board(
+      ...(d.kind === 'insurer'
+        ? [panel('Cover requests and policies', d.policies.map(policy), 'No cover requests yet.'), panel('Claims', d.claims.map(claim), 'No claims.')]
+        : [panel('Jobs', d.jobs.map(job), 'No jobs yet. Work we send you appears here.')]),
+      panel('Your cars', d.cars.map((c) => card(row(`${c.plate} · ${c.model}`, c.owner),
+        c.service ? p(`Next service at ${c.service.dueKm.toLocaleString('en-NG')} km or ${day(c.service.dueAt)}${c.service.overdue ? ' · DUE' : ''}`, c.service.overdue ? 'warn' : 'muted') : null)), 'No cars assigned yet.'),
+      panel('Bills', d.bills.map((b) => card(row(`${b.plate} · ${b.what}`, naira(b.amountKobo)),
+        p(b.paidAt ? `Paid ${day(b.paidAt)} · ${b.ref}` : `Due ${day(b.dueAt)}${b.overdue ? ' · overdue' : ''}`, b.overdue ? 'warn' : 'muted'))), 'No bills yet.')),
     button('Sign out', signOut),
   ]);
 }

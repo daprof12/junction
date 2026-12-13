@@ -13,10 +13,17 @@ export const PLACES = [
 
 export function demoPartners(env = process.env) {
   return {
-    voltfleet: { name: 'VoltFleet EV (demo)', secret: env.VOLTFLEET_SECRET || randomBytes(32).toString('hex'), supplyBps: 700, demandBps: 500 },
-    citycab: { name: 'CityCab (demo)', secret: env.CITYCAB_SECRET || randomBytes(32).toString('hex'), supplyBps: 500, demandBps: 500 },
+    voltfleet: { name: 'VoltFleet EV (demo)', brand: { color: '#0f8a7a' }, secret: env.VOLTFLEET_SECRET || randomBytes(32).toString('hex'), supplyBps: 700, demandBps: 500 },
+    citycab: { name: 'CityCab (demo)', brand: { color: '#f2c014' }, secret: env.CITYCAB_SECRET || randomBytes(32).toString('hex'), supplyBps: 500, demandBps: 500 },
   };
 }
+
+// Made-up cars for the demo drivers, by plate.
+export const DEMO_LOOKS = Object.fromEntries([
+  ['ABJ-505-EV', 'BYD', 'Dolphin', 'White'], ['ABJ-606-CC', 'Bajaj', 'RE', 'Yellow'], ['ABJ-707-BK', 'TVS', 'HLX 125', 'Red'],
+  ['ABJ-808-VN', 'Toyota', 'HiAce', 'White'], ['ABJ-101-EV', 'Hyundai', 'Kona Electric', 'Blue'], ['ABJ-202-CC', 'Toyota', 'Corolla', 'Silver'],
+  ['ABJ-303-JN', 'Honda', 'Accord', 'Black'], ['ABJ-404-KK', 'TVS', 'King', 'Green'],
+].map(([plate, make, model, color]) => [plate, { make, model, color }]));
 
 export function seedBots(platform) {
   const bots = [
@@ -30,7 +37,7 @@ export function seedBots(platform) {
     { name: 'Emeka (bot)', plate: 'ABJ-404-KK', partnerId: null, place: 'cbd', vehicleClass: 'keke' },
   ];
   return bots.map(({ place, nudge = [0, 0], ...b }) => {
-    const d = platform.addDriver({ ...b, verified: true, bot: true });
+    const d = platform.addDriver({ ...b, ...DEMO_LOOKS[b.plate], verified: true, bot: true });
     d.shared = ['economy', 'comfort', 'keke'].includes(d.vehicleClass);
     const spot = PLACES.find((p) => p.id === place);
     d.home = { lat: spot.lat + nudge[0], lng: spot.lng + nudge[1] };
@@ -100,8 +107,8 @@ export function runBots(platform, pool) {
 export function seedCompany(fleet) {
   const company = fleet.registerCompany({ name: 'Demo Motors (demo)', type: 'dealer', regNo: 'DEMO-0001', contactName: 'Demo Manager', phone: '0000000000' });
   fleet.review('company', company.id, true);
-  for (const [plate, model] of [['DMO-001-AA', 'Sedan A'], ['DMO-002-AA', 'Sedan B']]) {
-    fleet.addVehicle(company.id, { plate, model, vehicleClass: 'economy' });
+  for (const [plate, model] of [['DMO-001-AA', 'Corolla'], ['DMO-002-AA', 'Rio']]) {
+    fleet.addVehicle(company.id, { plate, model, vehicleClass: 'economy', make: model === 'Rio' ? 'Kia' : 'Toyota', color: model === 'Rio' ? 'Red' : 'Silver' });
   }
   fleet.addPlan(company.id, {
     type: 'drive_to_own', title: 'Drive to own', description: 'Weekly payments. The car is yours when the total is paid. Demo figures.',
@@ -110,5 +117,15 @@ export function seedCompany(fleet) {
   fleet.addPlan(company.id, {
     type: 'commission', title: 'Drive on commission', description: 'No deposit. The company takes a share of each trip. Demo figures.',
     commissionBps: 2500,
+  });
+}
+
+// Also run for demo data saved before the rent offer existed.
+export function seedRentPlan(fleet) {
+  const demo = [...fleet.companies.values()].find((c) => c.regNo === 'DEMO-0001' && c.status === 'VERIFIED');
+  if (!demo || [...fleet.plans.values()].some((x) => x.companyId === demo.id && x.type === 'rent_to_drive')) return;
+  fleet.addPlan(demo.id, {
+    type: 'rent_to_drive', title: 'Rent to drive', description: 'Pay rent each day and keep what is left. The car stays the company’s. Demo figures.',
+    depositKobo: 5000000, periodKobo: 1200000, period: 'day',
   });
 }

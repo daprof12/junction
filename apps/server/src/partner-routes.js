@@ -68,6 +68,7 @@ export async function partnerRoutes({ req, path, query, body, raw, platform, hub
     const d = platform.addDriver({
       name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, rangeKm: body.rangeKm,
       features: body.features, deliveries: body.deliveries, licenceNo: body.licenceNo,
+      make: body.make, model: body.model, color: body.color,
       partnerId: pid, verified: !!partner.testing, bot: false, rating: 4.8,
     });
     Object.assign(d, { viaPartnerApi: true, externalRef: ref ?? d.id, sandbox: !!partner.testing });

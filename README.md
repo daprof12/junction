@@ -10,7 +10,7 @@ npm run demo
 
 Open <http://localhost:4173>. Demo mode adds bot drivers, so the rider app works alone. To play both sides yourself, run `npm start`, open `/driver` and `/rider` in two tabs, sign up as a driver, approve yourself on `/admin`, then go online.
 
-Sign in with any phone number; the demo shows the 6-digit code on screen because no SMS is sent. Records are saved to `data/junction.json` and uploads to `data/uploads`. Delete that file to start afresh, or set `DATA_FILE` to an empty value to keep nothing. Needs Node 22 or newer; no packages to install.
+Sign in with any phone number; the demo shows the 6-digit code on screen because no SMS is sent. Records are saved to an SQLite database, `data/junction.db`, and uploads to `data/uploads`. To start afresh, stop the server and delete the files starting `junction.db`; to back up, stop it and copy the `data` folder. Set `DATA_FILE` to an empty value to keep nothing. Records from an earlier `junction.json` are moved in on first start, and the old file is renamed to `junction.json.imported`; delete it once you are happy. Needs Node 22.13 or newer; no packages to install.
 
 ```powershell
 npm test
@@ -41,7 +41,7 @@ $env:ANTHROPIC_API_KEY = "your-key"
 |---|---|
 | Quotes across operators, bounded price offers | Native Android and iOS apps, real GPS and maps |
 | Offer, accept, PIN start, complete, cancel | SMS delivery of sign-in codes, identity and document checks |
-| One-driver-one-job lock, offer timeout, EV range check | A real database (records are in one local file) |
+| One-driver-one-job lock, offer timeout, EV range check | A database server that several copies of the app can share (records are in one local SQLite file) |
 | Commission split with 10% cap | Payments and payouts |
 | Phone sign-in, trip history, ratings, trip reports, driver earnings | Payouts |
 | Operations: live trips, cancel a stuck trip, price changes, partner suspension and shares, audit log | Separate staff logins for operations |
@@ -50,8 +50,8 @@ $env:ANTHROPIC_API_KEY = "your-key"
 | Document upload, human review, expiry blocking | Automatic checks against NIN, licence or CAC registers, face matching, virus scanning |
 | Two-way partner connection: drivers, offers, trip steps, signed messages, partner desk, test partner app | Asking partners for quotes, automatic settlement |
 | Bonus campaigns, vehicle requirements, raise price, package delivery with drop-off code | Recipient tracking, photo proof, multi-stop, driver counter-offers |
-| SOS on admin and company screens, call and text an emergency contact | A staffed response team, automatic SMS or push |
-| Company sign-up, review queues, vehicles, work plans, contracts, payment records, support desk | Real identity checks, document uploads, money collection |
+| SOS on admin and company screens | A staffed response team, automatic SMS or push |
+| Company sign-up, review queues, vehicles, work plans, contracts, payment records, support desk | Real identity checks, money collection |
 | Animated, filterable live map and search-to-arrival tracking (demo drivers move), Google Maps navigation links | Real streets, routing, phone GPS and turn-by-turn |
 
 **No connection to Bolt, inDrive, Uber or ProTaxi exists.** Operators shown in the demo are fictional. See [the handshake document](docs/10-partner-handshake.md).

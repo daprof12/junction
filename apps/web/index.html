@@ -6,14 +6,24 @@
   <title>Junction</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="landing">
 <main>
-  <h1>Junction</h1>
-  <p>One request, every connected operator.</p>
-  <a class="button primary" href="/rider">I need a ride</a>
-  <a class="button" href="/driver">I drive</a>
-  <a class="button" href="/company">I own or manage cars</a>
-  <a class="button" href="/admin">Operations desk</a>
+  <div class="brand">
+    <svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg>
+    Junction
+  </div>
+  <h1>Every ride in town, one request.</h1>
+  <p class="lead">Rides, shared seats and deliveries from every connected operator in Abuja.</p>
+  <nav class="roles" aria-label="Choose how you use Junction">
+    <a href="/rider"><span class="mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.5-5.6-6.5-10.5a6.5 6.5 0 0 1 13 0C18.500 15.400 12 21 12 21z"/><circle cx="12" cy="10.500" r="2.3"/></svg></span><span><strong>I need a ride</strong><span>Book, share or send a package</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+    <a href="/driver"><span class="mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.3"/><path d="M3.4 10.500C8 9 16 9 20.600 10.500M12 14.300V21"/></svg></span><span><strong>I drive</strong><span>Go online and keep track of earnings</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+    <a href="/company"><span class="mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 16v-4l2.500-5h13l2.500 5v4zM3 16v3h3v-3M18 16v3h3v-3M3 12h18"/></svg></span><span><strong>I own or manage cars</strong><span>Run your fleet, or let our team run it</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+    <a href="/admin"><span class="mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.500 3 8.200 7 10 4-1.800 7-5.500 7-10V6z"/><path d="m9 12 2.200 2.200L15.500 10"/></svg></span><span><strong>Operations desk</strong><span>Safety, verification and live trips</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+  </nav>
+  <nav class="links" aria-label="For service partners">
+    <a class="home-link" href="/partner">Partner apps</a>
+    <a class="home-link" href="/service">Insurers and workshops</a>
+  </nav>
   <p class="muted">Prototype with demo sign-in and demo places in Abuja. No real trips or payments.</p>
 </main>
 </body>

@@ -6,8 +6,9 @@
   <title>Junction Rider</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="rider">
 <main>
+  <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
   <p id="error" class="error" role="alert"></p>
   <div id="home">
   <h1 id="title" aria-live="polite">Where to?</h1>
@@ -15,7 +16,7 @@
   <div id="map" class="stage"></div>
   <p id="summary" class="muted"></p>
   <div id="picked"></div>
-  <div id="view"></div>
+  <div id="view"><div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div></div>
   <div id="extra"></div>
   </div>
   <div id="page" hidden></div>

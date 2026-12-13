@@ -1,5 +1,5 @@
 // A partner company's own screens: setup steps, keys, drivers, messages and statement.
-import { $, api, button, card, el, h2, naira, p, render, row } from '/common.js';
+import { $, api, board, button, card, el, empty, h2, naira, p, render, row, stats, submitOnEnter } from '/common.js';
 import { field } from '/widgets.js';
 
 let token = sessionStorage.getItem('partner');
@@ -17,14 +17,16 @@ function signIn() {
   render('signin', () => {
     const id = el('input', { autocomplete: 'username' });
     const key = el('input', { type: 'password', autocomplete: 'off' });
-    return [card(
-      p('Junction operations gives you your short name and portal key when your company is added.', 'muted'),
+    const box = submitOnEnter(card(
+      h2('Sign in'), p('Junction operations gives you your short name and portal key when your company is added.', 'muted'),
       ...field('pid', 'Partner short name', id), ...field('pkey', 'Portal key', key),
       button('Sign in', async () => {
         token = (await api('/v1/portal/session', { method: 'POST', body: { id: id.value.trim(), key: key.value.trim() } })).token;
         sessionStorage.setItem('partner', token);
         await load();
-      }, 'primary'))];
+      }, 'primary')));
+    box.classList.add('narrow');
+    return [box];
   });
 }
 
@@ -37,7 +39,8 @@ async function download() {
 async function load() {
   const d = await api('/v1/portal/overview', { token });
   render(JSON.stringify([d, newKeys]), () => [
-    card(h2(d.name), p(d.suspended ? 'Suspended. Contact Junction.' : d.testing ? 'Testing: your drivers and orders only meet each other.' : 'Live', d.suspended || d.testing ? 'warn' : 'muted'),
+    stats([['Your drivers', d.drivers.length], ['Online now', d.drivers.filter((x) => x.online).length], ['Setup steps done', `${d.checklist.filter((x) => x.done).length} of ${d.checklist.length}`], ['Balance', naira(Math.abs(d.statement.balanceKobo))]]),
+    board(card(h2(d.name), p(d.suspended ? 'Suspended. Contact Junction.' : d.testing ? 'Testing: your drivers and orders only meet each other.' : 'Live', d.suspended || d.testing ? 'warn' : 'muted'),
       row('Your share when you supply the driver', `${d.supplyBps / 100}%`), row('Your share when you bring the order', `${d.demandBps / 100}%`),
       row('Messages are sent to', d.webhookUrl || 'Not set (you can poll instead)')),
     card(h2('Setup steps'), ...d.checklist.map((x) => row(x.step, x.done ? '✓ Done' : 'Not yet'))),
@@ -52,7 +55,7 @@ async function load() {
         await load();
       })),
     card(h2(`Your drivers (${d.drivers.length})`), ...(d.drivers.length ? d.drivers.map((x) =>
-      row(`${x.name} · ${x.plate} (${x.ref})`, x.busy ? 'on a Junction job' : !x.verified ? 'waiting for review' : x.online ? 'online' : 'offline')) : [p('None registered yet.', 'muted')])),
+      row(`${x.name} · ${x.plate} (${x.ref})`, x.busy ? 'on a Junction job' : !x.verified ? 'waiting for review' : x.online ? 'online' : 'offline')) : [empty('No drivers registered yet.')])),
     card(h2('Statement'), p(owes(d.statement.balanceKobo), 'money'),
       p('A record of fares and shares. No money is moved by Junction.', 'muted'),
       ...d.statement.rows.slice(0, 20).map((r) => row(`${when(r.at)} · ${r.role}${r.partnerRef ? ` · ${r.partnerRef}` : ''} · fare ${naira(r.fareKobo)}`, owes(r.balanceKobo))),
@@ -62,7 +65,7 @@ async function load() {
       m.delivered ? el('span', { textContent: 'delivered' }) : button(`Send again (${m.tries} tries)`, async () => {
         await api(`/v1/portal/messages/${m.seq}/resend`, { method: 'POST', token });
         await load();
-      }))) : [p('None yet.', 'muted')])),
+      }))) : [empty('No messages yet.')]))),
     button('Sign out', signOut),
   ]);
 }

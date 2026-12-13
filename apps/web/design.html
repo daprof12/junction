@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Junction design system</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="wide">
+  <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
+  <h1>Design system</h1>
+  <p class="muted">Built from the home screen: ink, one lime accent, soft grey tiles and hairlines. Switch your device between light and dark to see both.</p>
+
+  <section class="card">
+    <h2>Colour</h2>
+    <div class="swatches">
+      <div class="swatch c-bg"><i></i><span><b>bg</b>Page and sheets</span></div>
+      <div class="swatch c-fill"><i></i><span><b>fill</b>Inputs, grey buttons, tiles</span></div>
+      <div class="swatch c-line"><i></i><span><b>line</b>Hairlines</span></div>
+      <div class="swatch c-text"><i></i><span><b>text</b>Words, selected state</span></div>
+      <div class="swatch c-muted"><i></i><span><b>muted</b>Secondary words</span></div>
+      <div class="swatch c-accent"><i></i><span><b>accent</b>The main action</span></div>
+      <div class="swatch c-tint"><i></i><span><b>tint</b>Chosen option, tags</span></div>
+      <div class="swatch c-panel"><i></i><span><b>panel</b>Brand mark, earnings</span></div>
+      <div class="swatch c-danger"><i></i><span><b>danger</b>Cancel, reject, errors</span></div>
+      <div class="swatch c-emergency"><i></i><span><b>emergency</b>SOS and hang up</span></div>
+      <div class="swatch c-warning"><i></i><span><b>warning</b>Delays, limits</span></div>
+      <div class="swatch c-star"><i></i><span><b>star</b>Ratings</span></div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Buttons</h2>
+    <p class="muted">Primary: one per screen. Default: everything else. Danger: undoes something. SOS: emergencies only.</p>
+    <button type="button" class="primary">Primary – See prices</button>
+    <button type="button">Default – Go offline</button>
+    <button type="button" class="danger">Danger – Cancel trip</button>
+    <button type="button" class="sos">SOS – I need help</button>
+    <button type="button" class="primary" disabled>Disabled</button>
+    <div class="actions">
+      <button type="button" class="action primary">Call in app</button>
+      <button type="button" class="action">Message</button>
+      <button type="button" class="action danger">Hang up</button>
+    </div>
+    <div class="address-head"><label>Text button</label><button type="button" class="link">Set on map</button></div>
+  </section>
+
+  <section class="card">
+    <h2>Choosing</h2>
+    <p class="muted">Selected is ink, never lime, so it is not mistaken for the main action.</p>
+    <div class="segment three">
+      <button type="button" aria-pressed="true">Ride</button>
+      <button type="button" aria-pressed="false">Share</button>
+      <button type="button" aria-pressed="false">Send</button>
+    </div>
+    <div class="chips">
+      <button type="button" class="chip" aria-pressed="true">All</button>
+      <button type="button" class="chip" aria-pressed="false">Economy</button>
+      <button type="button" class="chip" aria-pressed="false">Electric</button>
+    </div>
+    <div class="tabs">
+      <button type="button" aria-pressed="true">Queue</button>
+      <button type="button" aria-pressed="false">Live</button>
+      <button type="button" aria-pressed="false">Fleet</button>
+    </div>
+    <button type="button" class="option" aria-pressed="true"><span><strong>Economy car</strong><br><span class="muted">Fastest available · 3 min</span></span><strong>₦9,450</strong></button>
+    <button type="button" class="option" aria-pressed="false"><span><strong>Comfort car</strong><br><span class="muted">13 min</span></span><strong>₦12,950</strong></button>
+  </section>
+
+  <section class="card">
+    <h2>Typing</h2>
+    <label for="from">Pickup</label>
+    <input id="from" value="Wuse 2">
+    <label for="to">Destination</label>
+    <input id="to" placeholder="Where to?">
+    <label class="check"><input type="checkbox" checked> Accept shared rides</label>
+  </section>
+
+  <section class="card">
+    <h2>Lists and information</h2>
+    <nav class="roles" aria-label="Example list">
+      <a href="/design"><span class="mark"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21s-6.500-5.600-6.500-10.500a6.500 6.500 0 0 1 13 0C18.500 15.400 12 21 12 21z"/><circle cx="12" cy="10.500" r="2.3"/></svg></span><span><strong>List row</strong><span>Icon tile, title, one line, chevron</span></span><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7"/></svg></a>
+    </nav>
+    <div class="row"><span>Fare</span><span>₦9,450</span></div>
+    <div class="row"><span>Platform fee</span><span>− ₦756</span></div>
+    <p><span class="tag">EV</span> <span class="badge approved">Approved</span> <span class="badge pending">Pending</span> <span class="badge bad">Not uploaded</span></p>
+    <div class="money">₦9,450</div>
+    <div class="chat"><p class="bubble">I am outside</p><p class="bubble mine">Coming now</p></div>
+  </section>
+
+  <header class="appbar"><a class="brand" href="/design">Junction</a><span class="badge">Back office</span></header>
+  <dl class="stats">
+    <div><dt>Drivers online</dt><dd>8</dd></div>
+    <div class="alert"><dt>Active SOS</dt><dd>1</dd></div>
+    <div><dt>Fares today</dt><dd>₦48,200</dd></div>
+  </dl>
+  <section class="panel">
+    <header><h2>Documents to review</h2><span class="count">0</span></header>
+    <p class="empty"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12.500 10 17.500 19 7"/></svg><span>Nothing to review.</span></p>
+  </section>
+
+  <section class="hero">
+    <p class="muted">You have earned</p>
+    <div class="money">₦48,200</div>
+    <div class="row"><span>Trips</span><span>12</span></div>
+  </section>
+</main>
+</body>
+</html>

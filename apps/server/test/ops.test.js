@@ -85,9 +85,13 @@ test('a suspended partner gets no offers, and the change survives a restart', ()
   const dir = mkdtempSync(join(tmpdir(), 'junction-ops-'));
   try {
     const parts = (x) => ({ platform: x.platform, fleet: x.fleet, campaigns: new Campaigns(x.fleet), accounts: new Accounts(), trips: { disputes: new Map() }, documents: x.documents, pool: new Pool(x.platform, () => null), hub: new PartnerHub(x.platform) });
-    createStore(join(dir, 'd.json'), parts(w)).save();
+    const before = createStore(join(dir, 'd.db'), parts(w));
+    before.save();
+    before.close();
     const next = world();
-    createStore(join(dir, 'd.json'), parts(next)).load();
+    const after = createStore(join(dir, 'd.db'), parts(next));
+    after.load();
+    after.close();
     new PartnerHub(next.platform).restore();
     assert.equal(next.platform.suspended('citycab'), true);
     assert.ok(next.platform.partners.citycab.secret);

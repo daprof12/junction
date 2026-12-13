@@ -37,7 +37,7 @@ export async function poolRoutes({ req, path, body, platform, pool, session, mac
     // Enough to raise the alarm; no phone numbers, and no position once the trip ends.
     return {
       state: order.state, from: order.pickup.label, to: order.dropoff.label,
-      driver: d && live ? { name: d.name.split(' ')[0], plate: d.plate, vehicleClass: d.vehicleClass } : null,
+      driver: d && live ? { name: d.name.split(' ')[0], plate: d.plate, vehicleClass: d.vehicleClass, make: d.make, model: d.model, color: d.color } : null,
       position: d && live && order.state !== 'SEARCHING' ? { lat: d.location.lat, lng: d.location.lng } : null,
     };
   }

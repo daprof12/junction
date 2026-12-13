@@ -3,8 +3,11 @@
 // This records money; it never moves it. In memory, like platform.js.
 import { randomUUID } from 'node:crypto';
 import { AppError, CLASSES, cleanList } from './domain.js';
+import { companyBrand } from './brands.js';
 
-export const COMPANY_TYPES = ['fleet', 'dealer', 'operator'];
+export const COMPANY_TYPES = ['fleet', 'dealer', 'operator', 'private_owner'];
+// Above this, someone is running a business and registers as one.
+export const PRIVATE_OWNER_CARS = 5;
 export const PLAN_TYPES = ['drive_to_own', 'rent_to_drive', 'commission', 'salary', 'other'];
 const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
 const MAX_COMMISSION_BPS = 4000;
@@ -46,12 +49,15 @@ export class Fleet {
   // ---- companies and verification ----
   registerCompany({ name, type, regNo, contactName, phone }) {
     if (!COMPANY_TYPES.includes(type)) throw new AppError(400, 'bad_type', 'Unknown company type');
+    const id = randomUUID();
+    const own = type === 'private_owner';
     const company = {
-      id: randomUUID(), name: text(name, 'Company name'), type, regNo: text(regNo, 'Registration number', 30),
-      contactName: text(contactName, 'Contact name'), phone: text(phone, 'Phone', 20),
+      // A private owner's own name is not shown to riders or drivers, and they need no business number.
+      id, name: own ? `Private owner ${id.slice(0, 4).toUpperCase()}` : text(name, 'Company name'), type, regNo: own ? '' : text(regNo, 'Registration number', 30),
+      contactName: text(own ? name : contactName, own ? 'Your name' : 'Contact name'), phone: text(phone, 'Phone', 20),
       status: 'PENDING', reason: '', createdAt: this.now(),
     };
-    if ([...this.companies.values()].some((c) => c.regNo.toLowerCase() === company.regNo.toLowerCase())) {
+    if (company.regNo && [...this.companies.values()].some((c) => c.regNo.toLowerCase() === company.regNo.toLowerCase())) {
       throw new AppError(409, 'duplicate', 'That registration number is already registered');
     }
     this.companies.set(company.id, company);
@@ -91,7 +97,10 @@ export class Fleet {
     return {
       companies: [...this.companies.values()].filter((c) => c.status === 'PENDING'),
       drivers: [...this.platform.drivers.values()].filter((d) => !d.verified && !d.rejection)
-        .map((d) => ({ id: d.id, name: d.name, plate: d.plate, licenceNo: d.licenceNo, ninLast4: d.ninLast4 })),
+        .map((d) => ({
+          id: d.id, name: d.name, plate: d.plate, licenceNo: d.licenceNo, ninLast4: d.ninLast4, signUp: d.onboarding,
+          offers: [...this.applications.values()].filter((a) => a.driverId === d.id && a.status === 'APPLIED').map((a) => `${a.terms.title} · ${this.company(a.companyId).name}`),
+        })),
     };
   }
 
@@ -110,14 +119,51 @@ export class Fleet {
     return v;
   }
 
-  editVehicle(companyId, vehicleId, { model, features, rangeKm }) {
+  editVehicle(companyId, vehicleId, { model, make, color, features, rangeKm }) {
     const v = this.#ownVehicle(companyId, vehicleId);
     if (model !== undefined) v.model = text(model, 'Model', 40);
     if (features !== undefined) v.features = cleanList(features).filter((x) => x !== 'ev');
+    if (make !== undefined) v.make = String(make).trim().slice(0, 30);
+    if (color !== undefined) v.color = String(color).trim().slice(0, 30);
     if (rangeKm !== undefined) v.rangeKm = Math.max(0, Number(rangeKm) || 0);
     const contract = [...this.contracts.values()].find((c) => c.vehicleId === v.id && c.status === 'ACTIVE');
-    if (contract) Object.assign(this.platform.driver(contract.driverId), { features: v.features, rangeKm: v.rangeKm });
+    if (contract) Object.assign(this.platform.driver(contract.driverId), { features: v.features, rangeKm: v.rangeKm, make: v.make ?? '', model: v.model, color: v.color ?? '' });
     return v;
+  }
+
+  // The livery a fleet company's cars wear on the map.
+  setBrand(companyId, { color, logo }) {
+    const c = this.#verified(companyId);
+    if (color !== undefined && !/^#[0-9a-f]{6}$/i.test(color)) throw new AppError(400, 'bad_colour', 'Choose a colour');
+    c.brand = { ...c.brand, ...(color !== undefined && { color }), ...(logo !== undefined && { logo }) };
+    return c.brand;
+  }
+
+  // Up to four photos and one video, shown to drivers choosing a car.
+  addVehicleMedia(companyId, vehicleId, save) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    const item = save();
+    const media = v.media ?? [];
+    const video = item.mime.startsWith('video/');
+    const same = media.filter((m) => m.mime.startsWith('video/') === video);
+    if (same.length >= (video ? 1 : 4)) throw new AppError(409, 'too_many', video ? 'Remove the current video first' : 'A car can have 4 photos. Remove one first.');
+    v.media = [...media, item];
+    return item;
+  }
+
+  removeVehicleMedia(companyId, vehicleId, mediaId) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    if (!v.media?.some((m) => m.id === mediaId)) throw new AppError(404, 'not_found', 'File not found');
+    v.media = v.media.filter((m) => m.id !== mediaId);
+  }
+
+  // Cars a new driver can ask for, with the company that owns each. No plates.
+  freeCars() {
+    return [...this.vehicles.values()].filter((v) => v.status === 'AVAILABLE' && this.companies.get(v.companyId)?.status === 'VERIFIED')
+      .map((v) => ({
+        id: v.id, companyId: v.companyId, companyName: this.company(v.companyId).name, vehicleClass: v.vehicleClass,
+        make: v.make, model: v.model, color: v.color, ev: v.ev, features: v.features, media: v.media ?? [], brand: companyBrand(this.company(v.companyId)),
+      }));
   }
 
   // Retired vehicles are kept, because past statements refer to them.
@@ -138,14 +184,19 @@ export class Fleet {
   }
 
   // ---- vehicles and plans ----
-  addVehicle(companyId, { plate, model, vehicleClass, ev, rangeKm, features }) {
+  addVehicle(companyId, { plate, model, make, color, vehicleClass, ev, rangeKm, features }) {
     this.#verified(companyId);
     if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
     const vehicle = {
       id: randomUUID(), companyId, plate: text(plate, 'Plate', 12).toUpperCase(), model: text(model, 'Model', 40),
       vehicleClass, ev: !!ev, rangeKm: Math.max(0, Number(rangeKm) || 0), status: 'AVAILABLE',
       features: cleanList(features).filter((x) => x !== 'ev'),
+      make: String(make ?? '').trim().slice(0, 30), color: String(color ?? '').trim().slice(0, 30),
     };
+    const cars = [...this.vehicles.values()].filter((v) => v.companyId === companyId && v.status !== 'RETIRED').length;
+    if (this.company(companyId).type === 'private_owner' && cars >= PRIVATE_OWNER_CARS) {
+      throw new AppError(409, 'car_limit', `A private owner can list up to ${PRIVATE_OWNER_CARS} cars. Register as a business to add more.`);
+    }
     if ([...this.vehicles.values()].some((v) => v.plate === vehicle.plate)) {
       throw new AppError(409, 'duplicate', 'That plate is already registered');
     }
@@ -181,7 +232,7 @@ export class Fleet {
   }
 
   // ---- applications and contracts ----
-  apply(driverId, planId, acceptTerms) {
+  apply(driverId, planId, acceptTerms, vehicleId) {
     this.platform.driver(driverId);
     const plan = find(this.plans, planId, 'Plan');
     if (!plan.open || this.company(plan.companyId).status !== 'VERIFIED') throw new AppError(409, 'closed', 'This plan is closed');
@@ -190,8 +241,10 @@ export class Fleet {
     const same = [...this.applications.values()]
       .find((a) => a.driverId === driverId && a.planId === planId && a.status === 'APPLIED');
     if (same) return same;
+    const wanted = vehicleId ? this.freeCars().find((v) => v.id === vehicleId && v.companyId === plan.companyId) : null;
+    if (vehicleId && !wanted) throw new AppError(409, 'vehicle_unavailable', 'That car is no longer available');
     // Terms are frozen at the moment the driver accepts them.
-    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, status: 'APPLIED', at: this.now() };
+    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, status: 'APPLIED', at: this.now(), ...(wanted && { vehicleId }) };
     this.applications.set(application.id, application);
     return application;
   }
@@ -224,6 +277,7 @@ export class Fleet {
     Object.assign(driver, {
       partnerId: companyId, plate: vehicle.plate, vehicleClass: vehicle.vehicleClass,
       ev: vehicle.ev, rangeKm: vehicle.rangeKm, hasVehicle: true, features: vehicle.features,
+      make: vehicle.make ?? '', model: vehicle.model, color: vehicle.color ?? '',
       deliveries: CLASSES[vehicle.vehicleClass].modes.includes('delivery'),
     });
     return contract;
@@ -265,7 +319,8 @@ export class Fleet {
       throw new AppError(400, 'overpaid', 'Amount is more than what is left to own the vehicle');
     }
     contract.paidKobo += amount;
-    contract.payments.push({ ref: reference, amountKobo: amount, method: text(method, 'Method', 20, false) || 'transfer', at: this.now() });
+    const feeKobo = this.paymentFee?.(contract, amount) ?? 0; // our commission, fixed at the time
+    contract.payments.push({ ref: reference, amountKobo: amount, method: text(method, 'Method', 20, false) || 'transfer', at: this.now(), ...(feeKobo && { feeKobo }) });
     if (t.type === 'drive_to_own' && contract.paidKobo === t.totalKobo) {
       contract.status = 'COMPLETED';
       contract.endedAt = this.now();
@@ -298,6 +353,20 @@ export class Fleet {
   }
 
   // ---- company dashboard and CRM ----
+  // Trips by the company's drivers while they held its car. Riders and places are not included.
+  orders(companyId) {
+    const contracts = [...this.contracts.values()].filter((c) => c.companyId === companyId);
+    return [...this.platform.orders.values()].flatMap((o) => {
+      const c = contracts.find((x) => x.driverId === o.driverId && o.createdAt >= x.startedAt && o.createdAt <= (x.endedAt ?? Infinity));
+      if (!c) return [];
+      return [{
+        id: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.mode, driverName: this.platform.driver(o.driverId).name,
+        plate: this.vehicles.get(c.vehicleId)?.plate ?? '', km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo,
+        commissionKobo: o.planCommissionKobo ?? 0,
+      }];
+    }).sort((a, b) => b.at - a.at).slice(0, 200);
+  }
+
   dashboard(companyId) {
     const company = this.company(companyId);
     const own = (map) => [...map.values()].filter((x) => x.companyId === companyId);
@@ -313,7 +382,7 @@ export class Fleet {
       company,
       vehicles: own(this.vehicles),
       plans: own(this.plans),
-      applications: own(this.applications).filter((a) => a.status === 'APPLIED').map((a) => ({ ...a, driver: person(a.driverId) })),
+      applications: own(this.applications).filter((a) => a.status === 'APPLIED').map((a) => ({ ...a, driver: { ...person(a.driverId), signUp: this.platform.driver(a.driverId).onboarding } })),
       drivers: contracts.map((c) => ({ ...person(c.driverId), contract: this.statement(c) })),
       incidents: this.incidentsFor(companyId),
       tickets: [...this.tickets.values()].filter((t) => t.companyId === companyId),

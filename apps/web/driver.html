@@ -6,13 +6,15 @@
   <title>Junction Driver</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
+<body class="driver-app">
 <main>
+  <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
+  <header class="appbar"><a class="brand" href="/"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg>Junction</a></header>
   <p id="error" class="error" role="alert"></p>
   <div id="home">
   <h1>Driver</h1>
   <div id="map" class="stage" hidden></div>
-  <div id="view" aria-live="polite"></div>
+  <div id="view" aria-live="polite"><div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div></div>
   <div id="extra"></div>
   </div>
   <div id="page" hidden></div>

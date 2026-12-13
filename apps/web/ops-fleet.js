@@ -1,6 +1,6 @@
 // Operations: the cars and drivers our team manages, and the insurers and workshops behind them.
-import { api, button, card, el, h2, naira, p, row } from '/common.js';
-import { choices, planTerms } from '/widgets.js';
+import { api, board, button, card, el, h2, naira, p, panel, row, stats } from '/common.js';
+import { choices, planTerms, signUpRows } from '/widgets.js';
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' });
 const words = (s) => String(s).toLowerCase().replaceAll('_', ' ');
@@ -56,8 +56,10 @@ export async function fleetScreen(token, saved) {
       return el('div', {}, row(`${x.name} → ${x.title}`, x.screening ? words(x.screening.verdict) : 'not screened'), note,
         button('Recommend', () => screen('recommended')), button('Do not recommend', () => screen('not_recommended')));
     }
-    const car = pick(`Car for ${x.name}`, a.freeCars.map((c) => [c.id, c.plate]));
+    // The car the driver asked for comes first.
+    const car = pick(`Car for ${x.name}`, [...a.freeCars].sort((m, n) => (n.id === x.vehicleId) - (m.id === x.vehicleId)).map((c) => [c.id, c.id === x.vehicleId ? `${c.plate} (they chose this)` : c.plate]));
     return el('div', {}, row(`${x.name} → ${x.title}`, x.verified ? 'identity checked' : 'identity not checked'),
+      ...signUpRows(x.signUp),
       a.freeCars.length ? car : p('Take over a free car first.', 'muted'),
       a.freeCars.length && x.verified ? button('Approve and give car', () => post(`fleet/applications/${x.id}`, { approve: true, vehicleId: car.value }), 'primary') : null,
       button('Decline applicant', () => post(`fleet/applications/${x.id}`, { approve: false })));
@@ -198,22 +200,23 @@ export async function fleetScreen(token, saved) {
   const active = d.agreements.filter((a) => a.status === 'ACTIVE');
   const closing = d.agreements.filter((a) => a.status === 'ENDED');
   return el('div', {},
-    ...waiting.map(request),
-    d.reports.length ? h2(`Reports from drivers (${d.reports.length})`) : null,
-    ...d.reports.map((r) => card(p(`${r.plate} · ${r.driverName} · ${r.type} · ${r.odometerKm.toLocaleString('en-NG')} km`, 'warn'), p(r.note),
-      button('Mark handled', () => post(`fleet/reports/${r.id}`)))),
-    h2(`Car owners (${active.length})`), ...(active.length ? active.map(agreement) : [p('No agreements yet. Car owners ask from their company account.', 'muted')]),
-    ...closing.map(agreement),
-    h2(`Cars with our team (${d.cars.length})`), ...d.cars.map(car),
-    h2(`We owe service partners (${d.bills.length})`), ...d.bills.map(bill),
-    h2('Insurers and workshops'),
+    stats([['New requests', waiting.length, waiting.length > 0], ['Car owners', active.length], ['Cars with our team', d.cars.length],
+      ['Driver reports', d.reports.length, d.reports.length > 0], ['Bills to pay', d.bills.length, d.bills.some((b) => b.overdue)]]),
     shownKey ? card(h2(`Portal key for ${shownKey.name}`), p('Give it to them now. It is not shown again. They sign in at /service.', 'warn'), p(shownKey.key, 'code')) : null,
-    ...d.vendors.map((v) => card(row(`${v.name} · ${v.kind}`, `${v.cars} ${v.cars === 1 ? 'car' : 'cars'}`), row('We owe', naira(v.weOweKobo)),
-      v.overdueKobo ? p(`Overdue: ${naira(v.overdueKobo)}`, 'warn') : null,
-      button('New portal key', async () => {
-        const made = await api(`/v1/admin/vendors/${v.id}/key`, { method: 'POST', token, body: {} });
-        issued(v.name, made.portalKey);
-        await saved();
-      }))),
-    addVendor());
+    board(
+      panel('Requests from car owners', waiting.map(request), 'No new requests. Car owners ask from their company account.'),
+      panel('Reports from drivers', d.reports.map((r) => card(p(`${r.plate} · ${r.driverName} · ${r.type} · ${r.odometerKm.toLocaleString('en-NG')} km`, 'warn'), p(r.note),
+        button('Mark handled', () => post(`fleet/reports/${r.id}`)))), 'No faults or accidents reported.'),
+      panel('Car owners', [...active, ...closing].map(agreement), 'No agreements yet.'),
+      panel('Cars with our team', d.cars.map(car), 'No cars handed to us yet.'),
+      panel('We owe service partners', d.bills.map(bill), 'Nothing to pay.'),
+      el('section', { className: 'panel' }, h2('Insurers and workshops'),
+        ...d.vendors.map((v) => card(row(`${v.name} · ${v.kind}`, `${v.cars} ${v.cars === 1 ? 'car' : 'cars'}`), row('We owe', naira(v.weOweKobo)),
+          v.overdueKobo ? p(`Overdue: ${naira(v.overdueKobo)}`, 'warn') : null,
+          button('New portal key', async () => {
+            const made = await api(`/v1/admin/vendors/${v.id}/key`, { method: 'POST', token, body: {} });
+            issued(v.name, made.portalKey);
+            await saved();
+          }))),
+        addVendor())));
 }

@@ -23,26 +23,32 @@ export async function raiseSos(token, orderId) {
   $('error').textContent = 'Alert sent to the safety desk. In danger now? Call 112.';
 }
 
+// The package photo or video. Fetched once per order, then reused as the screen redraws.
+const media = new Map();
+export function parcelMedia(token, orderId, mime) {
+  if (!mime) return null;
+  let node = media.get(orderId);
+  if (node) return node;
+  node = el('div', { className: 'parcelmedia' }, p('Loading the package photo or video…', 'muted'));
+  media.set(orderId, node);
+  fetch(`/v1/orders/${orderId}/media`, { headers: { authorization: `Bearer ${token}` } }).then(async (res) => {
+    if (!res.ok) throw new Error('not available');
+    node.replaceChildren(mediaView(URL.createObjectURL(await res.blob()), mime));
+  }).catch(() => {
+    media.delete(orderId);
+    node.replaceChildren(p('Could not load the package photo or video.', 'muted'));
+  });
+  return node;
+}
+export const mediaView = (src, mime) => (mime.startsWith('video/')
+  ? el('video', { src, controls: true, playsInline: true, preload: 'metadata' })
+  : el('img', { src, alt: 'The package' }));
+
 const panel = (title, ...children) => el('details', { className: 'card' }, el('summary', { textContent: title }), ...children);
 
-// The emergency contact stays on this phone; the server never receives it.
+// Always open: nobody should have to find a fold in an emergency.
 export function safetyPanel(token) {
-  const number = el('input', { type: 'tel', value: localStorage.getItem('emergencyContact') ?? '' });
-  const links = el('div');
-  const draw = () => {
-    const to = number.value.replace(/[^\d+]/g, '');
-    localStorage.setItem('emergencyContact', to);
-    links.replaceChildren(...(to ? [
-      el('a', { className: 'button', textContent: 'Call my contact', href: `tel:${to}` }),
-      el('a', { className: 'button', textContent: 'Text my contact', href: `sms:${to}?body=${encodeURIComponent('I need help. I am on a Junction trip. Please call me.')}` }),
-    ] : []));
-  };
-  number.onchange = draw;
-  draw();
-  return panel('Safety and SOS',
-    button('SOS – I need help', () => raiseSos(token()), 'danger'),
-    el('a', { className: 'button', textContent: 'Call 112', href: 'tel:112' }),
-    ...field('contact', 'Emergency contact phone', number), links);
+  return el('div', { className: 'safety' }, button('SOS – I need help', () => raiseSos(token()), 'sos'));
 }
 
 export function assistantPanel(token) {
@@ -87,6 +93,40 @@ export function supportPanel(token) {
     }), list);
   node.addEventListener('toggle', () => node.open && load().catch((e) => ($('error').textContent = e.message)));
   return node;
+}
+
+export const WAYS = [
+  ['own', 'My own car', 'You bring the car and keep the fare, less fees'],
+  ['company_car', 'A company car', 'Drive a company’s car on salary or a share of fares'],
+  ['drive_to_own', 'Drive to own', 'Pay over time and the car becomes yours'],
+  ['rent_to_drive', 'Rent to drive', 'Rent a car and keep what you earn above the rent'],
+];
+
+// A company car's photo or video. Each file is fetched once; every place that shows it gets its own element.
+const carUrls = new Map();
+export function carFile(token, vehicleId, item) {
+  const video = item.mime.startsWith('video/');
+  const node = el(video ? 'video' : 'img', video ? { controls: true, playsInline: true, preload: 'metadata' } : { alt: 'Photo of the car' });
+  let url = carUrls.get(item.id);
+  if (!url) {
+    url = fetch(`/v1/vehicles/${vehicleId}/media/${item.id}`, { headers: { authorization: `Bearer ${token}` } }).then(async (res) => {
+      if (!res.ok) throw new Error('not available');
+      return URL.createObjectURL(await res.blob());
+    });
+    carUrls.set(item.id, url);
+  }
+  url.then((src) => (node.src = src)).catch(() => carUrls.delete(item.id));
+  return node;
+}
+
+// What a new driver said about themselves, for the people deciding on their application.
+export function signUpRows(s) {
+  if (!s) return [];
+  return [
+    row('Joining with', WAYS.find(([id]) => id === s.kind)?.[1] ?? s.kind),
+    ...(s.kind === 'own' ? [] : [row('Years driving', String(s.yearsDriving)), row('Home address', s.address),
+      row('Guarantor', `${s.guarantorName} · ${s.guarantorPhone}`), s.staffNo ? row('Staff number', s.staffNo) : null]),
+  ].filter(Boolean);
 }
 
 export function planTerms(t) {

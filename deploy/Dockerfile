@@ -3,7 +3,7 @@ WORKDIR /app
 COPY package.json ./
 COPY apps ./apps
 RUN mkdir /data && chown node /data
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 DATA_FILE=/data/junction.json
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=4173 DATA_FILE=/data/junction.db
 VOLUME /data
 USER node
 EXPOSE 4173

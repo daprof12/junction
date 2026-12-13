@@ -1,6 +1,7 @@
 // Routes for phone sign-in, sign-up, and a signed-in person's trips, ratings, reports and earnings.
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
+import { checkSignUp } from './signup.js';
 
 export async function accountRoutes({ req, path, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin }) {
   const route = `${req.method} ${path}`;
@@ -23,7 +24,16 @@ export async function accountRoutes({ req, path, body, platform, fleet, accounts
     const account = accounts.byId(session(req, 'signup').id);
     if (!account || account.role !== role) throw new AppError(403, 'forbidden', 'Wrong account type');
     if (account.subjectId) throw new AppError(409, 'duplicate', 'This number is already registered. Sign in instead.');
-    const subject = role === 'driver' ? createDriver(body) : fleet.registerCompany({ ...body, phone: account.phone });
+    let subject;
+    if (role === 'company') subject = fleet.registerCompany({ ...body, phone: account.phone });
+    else if (body.onboarding === undefined) subject = createDriver(body);
+    else {
+      const { onboarding, planId, car } = checkSignUp(fleet, body, account.phone);
+      // With a company's car there are no vehicle details yet; they arrive with the car.
+      subject = createDriver(planId ? { ...body, needsVehicle: true, plate: '', make: '', model: '', color: '', partnerId: null, ev: false, rangeKm: 0, features: [], vehicleClass: car.vehicleClass } : { ...body, needsVehicle: false });
+      subject.onboarding = onboarding;
+      if (planId) fleet.apply(subject.id, planId, true, car.id);
+    }
     account.subjectId = subject.id;
     account.name = subject.name;
     return { token: role === 'company' ? tokenFor('staff', account.id) : tokenFor(role, subject.id) };

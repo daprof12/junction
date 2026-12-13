@@ -1,6 +1,7 @@
 // Animated SVG map with a moving camera. The roads are illustrative, not real streets:
 // a production build swaps this file for a map provider SDK and keeps the same update() input.
 import { el } from '/common.js';
+import { car3d, paintOf, viewOf } from '/car3d.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const W = 400;
@@ -10,12 +11,6 @@ const ROADS = [
   ['wuse2', 'cbd'], ['wuse2', 'maitama'], ['wuse2', 'jabi'], ['jabi', 'gwarinpa'], ['cbd', 'garki'],
   ['cbd', 'maitama'], ['gwarinpa', 'maitama'], ['jabi', 'airport'], ['garki', 'airport'],
 ];
-const SHAPES = {
-  car: 'M-6,-9 Q-6,-12 -2,-12 H2 Q6,-12 6,-9 V9 Q6,12 2,12 H-2 Q-6,12 -6,9 Z',
-  van: 'M-7,-13 H7 V13 H-7 Z',
-  keke: 'M0,-10 L7,8 Q0,11 -7,8 Z',
-  bike: 'M-3,-9 Q0,-12 3,-9 V9 Q0,12 -3,9 Z',
-};
 
 export const roadKm = (a, b) => {
   const x = (b.lng - a.lng) * KM_PER_DEG * Math.cos((a.lat * Math.PI) / 180);
@@ -109,15 +104,13 @@ export function createMap(places, { onSelect } = {}) {
   }
 
   function carNode(v) {
-    const body = s('path', { class: 'm-body' });
-    const spin = s('g', {}, s('circle', { r: 17, class: 'm-ring' }), body);
-    const bolt = s('text', { class: 'm-bolt', x: 7, y: -7 });
-    const node = s('g', { class: 'm-car', tabindex: 0, role: 'button' }, s('circle', { r: 20, class: 'm-hit' }), spin, bolt);
+    const art = s('g');
+    const node = s('g', { class: 'm-car', tabindex: 0, role: 'button' }, s('circle', { r: 27, class: 'm-hit' }), s('circle', { r: 29, class: 'm-ring' }), art);
     const choose = () => onSelect?.(cars.get(v.ref).data);
     node.addEventListener('click', choose);
     node.addEventListener('keydown', (e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), choose()));
     carLayer.append(node);
-    return { node, spin, body, bolt, heading: 0, from: world(v), to: world(v), started: 0 };
+    return { node, art, drawn: '', heading: 0, from: world(v), to: world(v), started: 0 };
   }
 
   const at = (car, time) => {
@@ -139,8 +132,14 @@ export function createMap(places, { onSelect } = {}) {
       const to = world(v);
       if (Math.hypot(to[0] - now[0], to[1] - now[1]) > 0.02) car.heading = (Math.atan2(to[0] - now[0], -(to[1] - now[1])) * 180) / Math.PI;
       Object.assign(car, { from: now, to, started: time, data: v });
-      car.body.setAttribute('d', SHAPES[v.vehicleClass] ?? SHAPES.car);
-      car.bolt.textContent = v.ev ? '⚡' : '';
+      // Drawn again only when what it looks like changes.
+      // A car not yet seen moving is shown side on.
+      const view = viewOf(car.heading || 115);
+      const look = `${v.vehicleClass}:${paintOf(v)}:${v.brand?.letters}:${v.brand?.logo}:${view}`;
+      if (look !== car.drawn) {
+        car.art.replaceChildren(car3d(v, view));
+        car.drawn = look;
+      }
       car.node.setAttribute('class', `m-car ${v.ev ? 'ev' : ''} ${v.role ?? ''} ${v.dim ? 'dim' : ''} ${v.ref === state.selected ? 'selected' : ''}`);
       car.node.setAttribute('aria-label', v.label ?? v.vehicleClass);
       car.node.setAttribute('tabindex', v.dim || !onSelect ? -1 : 0);
@@ -205,7 +204,6 @@ export function createMap(places, { onSelect } = {}) {
       const [x, y] = project(at(car, time));
       positions.set(ref, [x, y]);
       car.node.setAttribute('transform', `translate(${x},${y})`);
-      car.spin.setAttribute('transform', `rotate(${car.heading})`);
     }
 
     // Passengers' pickup and drop-off points, numbered in the order to reach them.

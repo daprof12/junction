@@ -2,30 +2,35 @@
 // Panels are built once and then updated, so polling never wipes a half-typed message.
 import { $, api, button, card, el, h2, naira, p, row } from '/common.js';
 
-const person = (x) => `${x.name} · ★ ${x.rating}${x.seats > 1 ? ` · ${x.seats} seats` : ''}${x.quiet ? ' · prefers quiet' : ''}`;
+const person = (x) => `${x.name} · ★ ${x.rating}${x.seats > 1 ? ` · ${x.seats} seats` : ''}`;
 const badge = (x) => el('span', { className: `badge ${x.idVerified ? 'approved' : ''}`, textContent: x.idVerified ? 'ID checked' : 'Phone checked' });
 
-export function chatPanel(token, orderId) {
+const QUICK = ['Good day', 'I am at the pickup point', 'Please wait 2 minutes'];
+
+export function chatPanel(token, orderId, { title = 'Car chat', hint = 'Message everyone in the car', quick = QUICK } = {}) {
   const list = el('div', { className: 'chat', role: 'log' });
-  const text = el('input', { maxLength: 200, placeholder: 'Message everyone in the car' });
-  text.setAttribute('aria-label', 'Message everyone in the car');
+  const text = el('input', { maxLength: 200, placeholder: hint });
+  text.setAttribute('aria-label', hint);
   let seen = '';
   const show = (messages) => {
     const key = messages.map((m) => m.at).join();
     if (key === seen) return;
     seen = key;
-    list.replaceChildren(...(messages.length ? messages.map((m) => el('p', { className: m.mine ? 'mine' : '' },
-      el('strong', { textContent: m.mine ? 'You' : m.name }), ` ${m.text}`)) : [p('No messages yet. Say hello.', 'muted')]));
+    list.replaceChildren(...(messages.length ? messages.map((m) => el('div', { className: m.mine ? 'bubble mine' : 'bubble' },
+      el('span', { textContent: m.text }),
+      el('small', { textContent: `${m.mine ? 'You' : m.name} · ${new Date(m.at).toLocaleTimeString('en-NG', { hour: '2-digit', minute: '2-digit' })}` }))) : [p('No messages yet. Say hello.', 'muted')]));
     list.scrollTop = list.scrollHeight;
   };
   const send = async (words) => {
     show(await api(`/v1/orders/${orderId}/chat`, { method: 'POST', token, body: { text: words } }));
     text.value = '';
   };
-  const node = card(h2('Car chat'), list,
-    el('div', { className: 'chips' }, ...['Good day 👋', 'I am at the pickup point', 'Please wait 2 minutes'].map((words) =>
+  text.onkeydown = (e) => { if (e.key === 'Enter') send(text.value).catch((err) => ($('error').textContent = err.message)); };
+  const node = card(h2(title), list,
+    el('div', { className: 'chips' }, ...quick.map((words) =>
       el('button', { type: 'button', className: 'chip', textContent: words, onclick: () => send(words).catch((e) => ($('error').textContent = e.message)) }))),
-    text, button('Send', () => send(text.value)));
+    el('div', { className: 'compose' }, text, button('Send', () => send(text.value), 'primary')));
+  node.classList.add('chatcard');
   return { node, update: () => api(`/v1/orders/${orderId}/chat`, { token }).then(show).catch(() => {}) };
 }
 
@@ -76,7 +81,7 @@ export function riderSharedPanel(token, orderId) {
 }
 
 // The driver's car: a new request on top, then each passenger in the order to reach them.
-export function driverSharedCards(shared, act, mapsLink, sos) {
+export function driverSharedCards(shared, act, mapsLink, sos, callNode) {
   const r = shared.request;
   const request = r && card(h2('Add a passenger?'),
     p(person(r)), badge(r),
@@ -95,10 +100,11 @@ export function driverSharedCards(shared, act, mapsLink, sos) {
     const pin = el('input', { inputMode: 'numeric', maxLength: 4, autocomplete: 'off', id: `pin-${x.orderId}` });
     return card(h2(person(x)), badge(x),
       p(x.state === 'IN_PROGRESS' ? `Drop off: ${x.dropoff.label}` : `Pick up: ${x.pickup.label}`),
-      row(`Collect by ${x.payment}`, naira(x.fareKobo)),
+      row(x.payment === 'wallet' ? 'Paid from wallet, collect nothing' : `Collect by ${x.payment}`, naira(x.fareKobo)),
+      callNode(x.orderId),
       x.state === 'ACCEPTED' ? button(`I have arrived for ${x.name}`, () => act.order(x.orderId, 'arrived'), 'primary') : null,
       ...(x.state === 'ARRIVED' ? [el('label', { htmlFor: pin.id, textContent: `${x.name}’s 4-digit PIN` }), pin, button(`${x.name} is in the car`, () => act.order(x.orderId, 'start', { pin: pin.value }), 'primary')] : []),
       x.state === 'IN_PROGRESS' ? button(`Drop off ${x.name}`, () => act.order(x.orderId, 'complete', {}), 'primary') : null,
       x.state !== 'IN_PROGRESS' ? button(`Cancel ${x.name}’s pickup`, () => act.order(x.orderId, 'cancel')) : null);
-  }), shared.riders.length ? card(button('SOS – I need help', () => sos(shared.riders[0].orderId), 'danger')) : null];
+  }), shared.riders.length ? card(button('SOS – I need help', () => sos(shared.riders[0].orderId), 'sos')) : null];
 }

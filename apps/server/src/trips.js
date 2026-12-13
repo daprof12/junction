@@ -60,7 +60,7 @@ export class Trips {
       ...this.#summary(role, order),
       timeline: order.events.filter((e) => SHOWN_EVENTS.includes(e.type)).map((e) => ({ type: e.type, at: e.at })),
       split: role === 'driver' && order.split ? { ...order.split, companyShare: order.planCommissionKobo ?? 0 } : undefined,
-      parcel: order.parcel ? { description: order.parcel.description, weightKg: order.parcel.weightKg } : null,
+      parcel: order.parcel ? { description: order.parcel.description } : null,
       canRate: order.state === 'COMPLETED' && !order.ratings?.[role] && age <= RATE_DAYS * DAY_MS,
       canDispute: ['COMPLETED', 'CANCELLED'].includes(order.state) && !dispute && age <= DISPUTE_DAYS * DAY_MS,
       dispute: dispute && { reason: dispute.reason, status: dispute.status, note: dispute.note },

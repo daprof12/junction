@@ -1,5 +1,7 @@
 // Phone sign-in, bottom navigation, trip history, ratings, reports, earnings and account.
-import { $, api, button, card, el, h2, naira, p, row } from '/common.js';
+import { $, api, button, card, el, h2, naira, p, row, submitOnEnter, backStep, skeleton } from '/common.js';
+import { icon } from '/icons.js';
+import { walletCard } from '/wallet.js';
 
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', weekday: 'short', day: 'numeric', month: 'short' });
@@ -10,7 +12,7 @@ const STATES = {
 const EVENTS = { ...STATES, created: 'Requested', price_raised: 'Price raised', offered: 'Offered to a driver', declined: 'Driver passed', offer_expired: 'Offer timed out', sos: 'SOS raised' };
 const REASONS = [['overcharged', 'I was charged wrongly'], ['wrong_route', 'Wrong route'], ['behaviour', 'Behaviour'], ['safety', 'Safety problem'], ['lost_item', 'Lost item'], ['damaged_package', 'Damaged package'], ['not_paid', 'I was not paid'], ['co_passenger', 'Another passenger'], ['other', 'Something else']];
 
-export const loading = () => el('div', { className: 'loading', role: 'status' }, el('span', { className: 'spinner' }), 'Loading…');
+export const loading = () => skeleton();
 
 // Shows a loading state, then the content, or the problem with a way to retry.
 export async function fill(box, build) {
@@ -43,19 +45,20 @@ export function signInCard(role, onDone) {
       button('Confirm', async () => {
         onDone(await api('/v1/auth/verify', { method: 'POST', body: { role, phone: phone.value, code: code.value, name: name.value } }));
       }, 'primary'),
-      button('Change number', askPhone)));
+      backStep(button('Change number', askPhone))));
     code.focus();
   };
   askPhone();
-  return box;
+  return submitOnEnter(box);
 }
 
 export function bottomNav(tabs, onPick) {
-  const buttons = tabs.map((name) => el('button', { type: 'button', textContent: name, onclick: () => pick(name) }));
+  const buttons = tabs.map((name) => el('button', { type: 'button', onclick: () => pick(name) }, icon(name), name));
   const node = el('nav', { className: 'bottomnav' }, ...buttons);
   node.setAttribute('aria-label', 'Sections');
   const pick = (name) => {
     buttons.forEach((b) => b.setAttribute('aria-current', b.textContent === name ? 'page' : 'false'));
+    buttons[0].toggleAttribute('data-back', name !== tabs[0]);
     onPick(name);
     window.scrollTo(0, 0);
   };
@@ -65,7 +68,7 @@ export function bottomNav(tabs, onPick) {
 
 export function ratingCard(token, orderId, question, after) {
   let stars = 0;
-  const comment = el('input', { maxLength: 300, placeholder: 'Comment (optional)' });
+  const comment = el('textarea', { maxLength: 300, rows: 3, placeholder: 'Comment (optional)' });
   comment.setAttribute('aria-label', 'Comment');
   const picks = [1, 2, 3, 4, 5].map((n) => {
     const b = el('button', { type: 'button', textContent: '★', onclick: () => { stars = n; picks.forEach((x, i) => x.classList.toggle('on', i < n)); } });
@@ -99,12 +102,12 @@ async function tripDetail(box, token, orderId, back) {
     const t = await api(`/v1/me/trips/${orderId}`, { token });
     const s = t.split;
     return [
-      button('‹ All trips', back),
+      backStep(Object.assign(button('All trips', back), { hidden: true })),
       card(h2(`${t.from} → ${t.to}`), p(`${when(t.at)} · ${STATES[t.state]}${t.mode === 'delivery' ? ' · Delivery' : ''}`, 'muted'),
         row('Distance', `${t.km} km`), row('Fare', naira(t.fareKobo)), row('Payment', t.payment),
         t.driverName ? row('Driver', `${t.driverName} · ${t.plate}`) : null,
         t.cancelFeeKobo ? row('Cancellation fee', naira(t.cancelFeeKobo)) : null,
-        t.parcel ? row('Package', `${t.parcel.description} · ${t.parcel.weightKg} kg`) : null,
+        t.parcel ? row('Package', t.parcel.description) : null,
         t.myStars ? row('Your rating', '★'.repeat(t.myStars)) : null),
       s ? card(h2('Your money'), row('Fare', naira(t.fareKobo)), row('Platform fee', `− ${naira(s.platform)}`),
         s.supplyPartner + s.demandPartner ? row('Partner share', `− ${naira(s.supplyPartner + s.demandPartner)}`) : null,
@@ -134,6 +137,7 @@ export async function tripsPage(box, token) {
 export async function earningsPage(box, token) {
   await fill(box, async () => {
     const e = await api('/v1/me/earnings', { token });
+    const wallet = await walletCard(token, () => earningsPage(box, token));
     const block = (title, x) => card(h2(title), el('div', { className: 'money', textContent: naira(x.netKobo) }),
       p(`${x.trips} ${x.trips === 1 ? 'trip' : 'trips'} · what you keep after fees`, 'muted'),
       row('Fares', naira(x.faresKobo)), row('Fees and levy', `− ${naira(x.feesKobo)}`),
@@ -141,6 +145,7 @@ export async function earningsPage(box, token) {
       row('Fares paid in cash', naira(x.cashKobo)), row('Bonuses earned', naira(x.bonusKobo)));
     const best = Math.max(1, ...e.days.map((d) => d.netKobo));
     return [
+      wallet,
       block('Today', e.today), block('This week', e.week),
       card(h2('Last 7 days'), ...e.days.map((d) => {
         const bar = el('progress', { max: best, value: d.netKobo });
@@ -148,9 +153,13 @@ export async function earningsPage(box, token) {
         return el('div', {}, row(day(d.date), naira(d.netKobo)), bar);
       })),
       block('Last week', e.lastWeek), block('All time', e.all),
-      p('Records only. Junction does not hold or pay out money.', 'muted'),
+      p('Records only. Money moves by bank transfer, outside the app.', 'muted'),
     ];
   });
+}
+
+export async function walletPage(box, token) {
+  await fill(box, async () => [await walletCard(token, () => walletPage(box, token))]);
 }
 
 export async function accountPage(box, token, signOut, extra = []) {

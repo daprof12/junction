@@ -149,7 +149,7 @@ Later: platform-funded campaigns, rider promotions, streaks, tiers, driver confi
 
 | Step | Rule |
 |---|---|
-| Book | Weight, description, recipient name and phone, who pays, confirmation of no prohibited items |
+| Book | Description and a photo (5 MB) or video (20 MB) of the package, then recipient name and phone, who pays, confirmation of no prohibited items. Weight is not asked for now. Only the sender and the courier can open the file; unused uploads are removed, used ones after 30 days |
 | Vehicles | Motorbike up to 25 kg, keke 100 kg, car 150 kg, van 800 kg |
 | Privacy | Driver sees recipient details only after accepting and until delivery |
 | Pickup | Sender's 4-digit PIN |
@@ -195,7 +195,7 @@ Everyone can view. Removing someone ends their access at once, and changes are l
 | Nobody knows where you are | A follow link shows car, plate, driver's first name and position until the trip ends |
 | Rushing and theft at bus stops | The seat is held and the pickup point named |
 | Fare | 55% of the solo fare per seat, two seats never above 90%; fixed even if nobody else joins |
-| Isolation | Car chat with quick phrases; a "prefers quiet" note |
+| Isolation | Car chat with quick phrases |
 | A passenger you do not want again | "Don't match me again", and a co-passenger trip report |
 
 **Matching:** a car already going that way comes first, else a free driver who opted in. A join is refused if the pickup is over 8 km of driving away, the new rider would travel more than 1.5 times their direct distance plus 1 km, or anyone aboard would arrive later by more than a quarter of their remaining distance (between 2 and 6 km).
@@ -286,3 +286,9 @@ Photos at handover, scheduled statements and invoices as files, VAT and withhold
 - Drive-to-own and rental terms: hire-purchase and consumer protection rules.
 - Whether drivers we recruit and manage count as our workers.
 - Holding owners' money: how it is kept, reported and taxed.
+
+## Private car owners (implemented)
+
+A person who owns a car can join without a CAC number. Verification needs their ID, a photo of their face and proof that they own the car. They can list up to 5 cars; beyond that they register as a business. Their own name is not shown to riders or drivers (they appear as "Private owner" with a short code), and their cars carry the Junction brand.
+
+Limit: proof of ownership is checked once per owner, not once per car.

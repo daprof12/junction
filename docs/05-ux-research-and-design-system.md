@@ -31,27 +31,62 @@ Include women riders and drivers in safety research. Pay participants. Get conse
 
 ## 4. Tokens
 
+The home screen is the source: ink, one lime accent, soft grey tiles and hairlines. Live reference: /design. The values live at the top of apps/web/styles.css.
+
 | Token | Light | Dark | Use |
 |---|---|---|---|
-| bg | #F6F7F5 | #0F1411 | Page |
-| surface | #FFFFFF | #19211C | Cards, sheets |
-| text | #14201A | #EEF3EF | Body |
-| muted | #55645B | #A8B6AD | Secondary |
-| primary | #0B6B45 | #35C588 | Main action |
-| on-primary | #FFFFFF | #06130D | Text on primary |
-| danger | #B3261E | #FF8A80 | SOS, errors |
-| warning | #8A5A00 | #FFC857 | Range, delays |
+| bg, surface | #FFFFFF | #0D1210, #141B17 | Page, sheets |
+| fill | #F2F4F3 | #1C2521 | Inputs, grey buttons, icon tiles |
+| line | #E6EAE8 | #252F2A | Hairlines |
+| text | #0E1512 | #F1F5F3 | Words, selected state |
+| muted | #5D6A64 | #A5B2AB | Secondary words |
+| accent / on-accent | #C6F432 / #0E1512 | same | The one main action, current tab, brand |
+| tint | #F3FCD6 | #232E14 | Chosen option, tags |
+| panel | #0E1512 | #1C2521 | Brand mark, earnings |
+| danger | #B3261E | #FF8A80 | Cancel, reject, errors |
+| emergency | #B3261E | same | SOS, hang up (white text) |
+| warning, star | #8A5A00, #D18F00 | #FFC857, #F2B01E | Delays, ratings |
 
-- Type: system font; 14 / 16 / 20 / 24 / 32 px; line height 1.45; money in tabular numbers.
-- Space: 4 px base (4, 8, 12, 16, 24, 32). Radius 12 (controls), 20 (sheets).
-- Motion: 150 to 250 ms; off when the user asks for reduced motion.
-- Contrast: check every pair at 4.5:1 in the accessibility audit. Colour never carries meaning alone.
+- Type: the platform's own UI face (Segoe UI Variable, SF, Roboto); 13 / 15 / 18 / 24 / 28 / 40 px; tight tracking on headings; money in tabular numbers.
+- Space: 4 px base. Radius 8 (small), 12 (controls), 14 (tiles), 20 (sheets), pill.
+- Separate with space and hairlines. A box or shadow means something floats above the page.
+- Passenger screens are map first, with the controls in a sheet over it.
+- Icons: our own, 24 px grid, 1.8 stroke (apps/web/icons.js). No emoji as icons.
+- Motion: 100 to 250 ms; off when the user asks for reduced motion.
+- Colour never carries meaning alone.
+
+### Rules that stop colour clashes
+
+1. No colour outside the tokens (car paint in car.js is the exception: it is the colour of a real car).
+2. One rule paints every button. A kind sets only --btn-bg, --btn-fg and --btn-hover.
+3. Lime is for the main action and "you are here". Selected choices are ink. Lime is never used for words on a light page.
+4. Red means danger or emergency, nothing else.
+5. apps/server/test/design.test.js checks rules 1 and 2 and the contrast (4.5:1) of the text pairs in both themes.
 
 ## 5. Components
 
-Primary button, secondary button, destructive button, bottom sheet, place field, ride option card (class, operator, ETA, price, EV tag), price stepper, status banner, PIN display, PIN entry, offer card with countdown, money breakdown table, safety button, toast, empty state, offline banner.
+| Component | Markup | Notes |
+|---|---|---|
+| Primary button | class primary | One per screen |
+| Default button | button | Everything else |
+| Danger button | class danger | Red outline |
+| SOS | class sos | Solid red, never collapsed |
+| Text button | class link | Underlined |
+| Call actions | .actions > .action (.primary, .danger) | Icon over label |
+| Segmented control, chips, tabs | .segment, .chips .chip, .tabs | Selected is ink |
+| Ride option | .option[aria-pressed] | Tint and ink edge when chosen |
+| List row | .roles a | Icon tile, title, one line, chevron |
+| Rows, badges, tags | .row, .badge, .tag | |
+| Earnings panel | .hero | |
+| App bar | .appbar | Logo mark and page name, on every page that is not map first |
+| Number tiles | .stats (common.js stats) | Headline counts; .alert turns the number red |
+| Panel | .panel (common.js panel) | Title, count, cards divided by hairlines |
+| Empty state | .empty (common.js empty) | Says what will appear here |
+| Board | .board | Panels side by side on wide screens, one column on phones |
 
-Each component is specified with: default, pressed, focus-visible, disabled, loading, error.
+Back-office pages (operations, companies, partners, service partners) are up to 1040px wide and built from these.
+
+Still to specify per component: loading, error and offline states.
 
 ## 6. Content and language
 

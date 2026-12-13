@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Platform } from '../src/platform.js';
@@ -95,20 +95,25 @@ test('records survive a restart, without partner secrets; a damaged file is not 
     a.documents = new Documents(a.platform);
     a.pool = new Pool(a.platform, () => null);
     a.hub = new PartnerHub(a.platform);
-    createStore(file, a).save();
+    const first = createStore(file, a);
+    first.save();
+    first.close();
     const b = world(a.clock);
     b.documents = new Documents(b.platform);
     b.pool = new Pool(b.platform, () => null);
     b.hub = new PartnerHub(b.platform);
-    assert.equal(createStore(file, b).load(), true);
+    const second = createStore(file, b);
+    assert.equal(second.load(), true);
+    second.close();
     assert.equal(b.platform.order(o.id).state, 'COMPLETED');
     assert.ok(b.platform.order(o.id).excluded instanceof Set);
     assert.equal(b.platform.driver(d.id).completed, 1);
     assert.equal(b.platform.partners[company.id].managed, true);
     assert.equal(b.trips.history('rider', 'r1').length, 1);
-    assert.ok(!JSON.stringify(createStore(file, b)).includes('secret'));
-    writeFileSync(file, '{broken');
-    assert.throws(() => createStore(file, { ...world(), documents: { items: new Map() }, pool: new Pool(new Platform(), () => null), hub: { events: [], seq: 0 } }).load());
+    const saved = readFileSync(join(dir, 'data.db'));
+    for (const partner of Object.values(a.platform.partners)) if (partner.secret) assert.ok(!saved.includes(partner.secret));
+    writeFileSync(join(dir, 'data.db'), 'broken'.repeat(100));
+    assert.throws(() => createStore(file, b));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,0 +1,286 @@
+// Wallets for riders, drivers and car owners, and how our commission is taken from them.
+// This is a ledger only: no money is held or moved here. Money comes in and goes out by bank
+// transfer, and finance confirms each one. Holding real balances needs a licensed provider.
+import { randomUUID } from 'node:crypto';
+import { AppError } from './domain.js';
+
+export const KINDS = ['rider', 'driver', 'company'];
+// Our share of what a company or car owner earns from drivers. Finance can change it.
+export const DEFAULT_COMPANY_FEE_BPS = 500;
+const RIDING = ['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
+
+const text = (value, max, missing) => {
+  const s = String(value ?? '').trim().slice(0, max);
+  if (!s) throw new AppError(400, 'missing_field', missing);
+  return s;
+};
+const amount = (kobo) => {
+  if (!Number.isInteger(kobo) || kobo <= 0 || kobo > 100_000_000) throw new AppError(400, 'bad_amount', 'Enter an amount between ₦0.01 and ₦1,000,000');
+  return kobo;
+};
+const naira = (kobo) => `₦${(kobo / 100).toLocaleString('en-NG')}`;
+const feesOf = (o) => o.split.platform + o.split.supplyPartner + o.split.demandPartner + o.split.levy;
+const sum = (list, f) => list.reduce((n, x) => n + f(x), 0);
+
+export class Wallet {
+  constructor(platform, fleet, managed) {
+    Object.assign(this, { platform, fleet, managed });
+    this.entries = new Map(); // top-ups, payments, adjustments and withdrawals
+    this.settings = new Map(); // limitKobo, companyFeeBps, payInto
+    // Off until finance sets a limit: then a driver who owes more cannot go online.
+    const before = platform.blocker;
+    platform.blocker = (d) => before?.(d) ?? this.#blocked(d);
+    platform.canPay = (riderId, fareKobo, orderId) => this.#canPay(riderId, fareKobo, orderId);
+    platform.onComplete.push((order, driver) => this.#tripDone(order, driver));
+    fleet.paymentFee = (contract, kobo) => this.#paymentFee(contract, kobo);
+    if (managed) managed.canPayOwner = (companyId, kobo) => this.#canPayOwner(companyId, kobo);
+  }
+
+  #blocked(d) {
+    const limit = this.limitKobo;
+    if (!limit || d.bot || -this.balance('driver', d.id) <= limit) return null;
+    return `You owe ${naira(-this.balance('driver', d.id))} in fees. Pay some of it to go online.`;
+  }
+
+  get limitKobo() {
+    return this.settings.get('limitKobo') ?? 0;
+  }
+
+  get companyFeeBps() {
+    return this.settings.get('companyFeeBps') ?? DEFAULT_COMPANY_FEE_BPS;
+  }
+
+  get payInto() {
+    return this.settings.get('payInto') ?? '';
+  }
+
+  configure({ limitKobo, companyFeeBps, payInto }) {
+    if (!Number.isInteger(limitKobo) || limitKobo < 0 || limitKobo > 100_000_000) throw new AppError(400, 'bad_amount', 'Enter a debt limit of 0 or more');
+    if (!Number.isInteger(companyFeeBps) || companyFeeBps < 0 || companyFeeBps > 3000) throw new AppError(400, 'bad_fee', 'Commission from companies must be 0% to 30%');
+    this.settings.set('limitKobo', limitKobo);
+    this.settings.set('companyFeeBps', companyFeeBps);
+    this.settings.set('payInto', String(payInto ?? '').trim().slice(0, 120));
+    return { limitKobo, companyFeeBps, payInto: this.payInto };
+  }
+
+  // ---- commission ----
+  // At the end of a trip: what the driver's company earned, and our share of it.
+  #tripDone(order, driver) {
+    const contract = this.fleet.activeContract(driver.id);
+    const commissionKobo = contract ? this.fleet.commissionFor(driver.id, order.fareKobo) : 0;
+    if (!commissionKobo || order.test) return;
+    // A wallet fare passes through us, so the company's part is collected here and now.
+    const collected = order.payment === 'wallet';
+    if (collected) {
+      contract.paidKobo += commissionKobo;
+      contract.payments.push({ ref: `WALLET-${order.id.slice(0, 8)}`, amountKobo: commissionKobo, method: 'wallet', at: this.platform.now() });
+    }
+    // A car we manage pays our management fee instead; its earnings reach the owner that way.
+    const managed = !!this.managed?.isManagedDriver(driver.id);
+    order.companyShare = {
+      companyId: contract.companyId, commissionKobo, collected,
+      creditKobo: collected && !managed ? commissionKobo : 0,
+      feeKobo: managed ? 0 : Math.floor((commissionKobo * this.companyFeeBps) / 10000),
+    };
+  }
+
+  // Our share of rent or instalments a company records receiving. Salary is money going out.
+  #paymentFee(contract, kobo) {
+    if (contract.terms.type === 'salary' || this.managed?.isManagedDriver(contract.driverId)) return 0;
+    return Math.floor((kobo * this.companyFeeBps) / 10000);
+  }
+
+  earned() {
+    const orders = [...this.platform.orders.values()].filter((o) => o.state === 'COMPLETED' && o.split && !o.test);
+    const payments = [...this.fleet.contracts.values()].flatMap((c) => c.payments);
+    const agreements = [...(this.managed?.agreements.values() ?? [])].filter((a) => a.startedAt).map((a) => this.managed.statement(a));
+    return {
+      driversKobo: sum(orders, (o) => o.split.platform),
+      companiesKobo: sum(orders, (o) => o.companyShare?.feeKobo ?? 0) + sum(payments, (p) => p.feeKobo ?? 0),
+      managedKobo: sum(agreements, (s) => s.feeKobo ?? s.receivedKobo + s.owedToJunctionKobo),
+    };
+  }
+
+  // ---- balances ----
+  #orders() {
+    return [...this.platform.orders.values()].filter((o) => !o.test);
+  }
+
+  #mine(kind, id) {
+    return [...this.entries.values()].filter((e) => e.owner === `${kind}:${id}`);
+  }
+
+  #counts(entry) {
+    return entry.status !== 'PENDING' && entry.status !== 'REJECTED';
+  }
+
+  // Money that moves because of trips and agreements, as dated lines.
+  #activity(kind, id) {
+    const line = (at, type, amountKobo, note) => ({ at, type, amountKobo, note });
+    const km = (o) => `${o.km.toFixed(1)} km trip`;
+    if (kind === 'rider') {
+      return this.#orders().filter((o) => o.riderId === id && o.payment === 'wallet').flatMap((o) => {
+        if (o.state === 'COMPLETED') return [line(o.completedAt ?? o.createdAt, 'fare', -o.fareKobo, `Fare for a ${km(o)}`)];
+        return o.state === 'CANCELLED' && o.cancelFeeKobo ? [line(o.createdAt, 'fee', -o.cancelFeeKobo, 'Late cancellation')] : [];
+      });
+    }
+    if (kind === 'driver') {
+      return this.#orders().filter((o) => o.driverId === id).flatMap((o) => {
+        const wallet = o.payment === 'wallet';
+        if (o.state === 'CANCELLED') return wallet && o.cancelFeeKobo ? [line(o.createdAt, 'fare', o.cancelFeeKobo, 'Late cancellation by the passenger')] : [];
+        if (o.state !== 'COMPLETED' || !o.split) return [];
+        const at = o.completedAt ?? o.createdAt;
+        const lines = [line(at, 'fee', -feesOf(o), `Our commission on a ${km(o)}`)];
+        if (wallet) lines.push(line(at, 'fare', o.fareKobo, `Wallet fare for a ${km(o)}`));
+        if (wallet && o.companyShare?.collected) lines.push(line(at, 'share', -o.companyShare.commissionKobo, 'Company share'));
+        return lines;
+      });
+    }
+    const lines = [];
+    for (const o of this.#orders()) {
+      const share = o.companyShare;
+      if (share?.companyId !== id) continue;
+      const at = o.completedAt ?? o.createdAt;
+      if (share.creditKobo) lines.push(line(at, 'share', share.creditKobo, `Your share of a ${km(o)}`));
+      if (share.feeKobo) lines.push(line(at, 'fee', -share.feeKobo, `Our commission on your share of a ${km(o)}`));
+    }
+    for (const c of this.fleet.contracts.values()) {
+      if (c.companyId !== id) continue;
+      for (const p of c.payments) if (p.feeKobo) lines.push(line(p.at, 'fee', -p.feeKobo, `Our commission on payment ${p.ref}`));
+    }
+    for (const a of this.managed?.agreements.values() ?? []) {
+      if (a.companyId !== id || !a.startedAt) continue;
+      const s = this.managed.statement(a);
+      // Already net of our management fee and the costs of the cars.
+      const net = s.owedToOwnerKobo ?? -s.owedToJunctionKobo;
+      if (net) lines.push(line(this.platform.now(), 'managed', net, a.service === 'full' ? 'Cars we manage for you, after our fee and costs' : 'Driver placement fees'));
+    }
+    return lines;
+  }
+
+  balance(kind, id) {
+    return sum(this.#activity(kind, id), (l) => l.amountKobo) + sum(this.#mine(kind, id).filter((e) => this.#counts(e)), (e) => e.amountKobo);
+  }
+
+  // A rider's money already promised to a trip in progress cannot be spent or withdrawn again.
+  available(kind, id, exceptOrder) {
+    const held = kind !== 'rider' ? 0 : sum(this.#orders().filter((o) => o.riderId === id && o.payment === 'wallet' && o.id !== exceptOrder && RIDING.includes(o.state)), (o) => o.fareKobo);
+    return this.balance(kind, id) - held;
+  }
+
+  #canPay(riderId, fareKobo, orderId) {
+    const have = this.available('rider', riderId, orderId);
+    if (have < fareKobo) throw new AppError(402, 'insufficient', `Your wallet has ${naira(Math.max(0, have))}. Add money or pay another way.`);
+  }
+
+  #canPayOwner(companyId, kobo) {
+    if (!this.settling && kobo > this.balance('company', companyId)) throw new AppError(409, 'insufficient', 'That is more than this owner’s wallet balance');
+  }
+
+  statement(kind, id) {
+    const entries = this.#mine(kind, id).map(({ at, type, amountKobo, shownKobo, note, ref, status }) => ({ at, type, amountKobo: shownKobo ?? amountKobo, note, ref, status }));
+    const lines = [...this.#activity(kind, id), ...entries].sort((a, b) => b.at - a.at).slice(0, 30);
+    return {
+      balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto,
+      limitKobo: kind === 'driver' ? this.limitKobo : 0, companyFeeBps: kind === 'company' ? this.companyFeeBps : 0, lines,
+    };
+  }
+
+  // ---- money in and out ----
+  #add(kind, id, type, amountKobo, extra, by) {
+    if (!KINDS.includes(kind)) throw new AppError(400, 'bad_type', 'Unknown wallet');
+    const entry = { id: randomUUID(), owner: `${kind}:${id}`, type, amountKobo, at: this.platform.now(), by, note: '', ref: '', status: 'DONE', ...extra };
+    this.entries.set(entry.id, entry);
+    return entry;
+  }
+
+  #unused(ref, except) {
+    if ([...this.entries.values()].some((e) => e.id !== except && e.ref === ref && e.status !== 'REJECTED')) throw new AppError(409, 'duplicate', 'That reference has already been entered');
+    return ref;
+  }
+
+  // The person says they have sent money. It counts once finance has seen it arrive.
+  topUp(kind, id, { amountKobo, ref }) {
+    const reference = this.#unused(text(ref, 40, 'Enter the reference from your bank transfer'));
+    return this.#add(kind, id, 'topup', amount(amountKobo), { ref: reference, status: 'PENDING', note: 'Money added' }, kind);
+  }
+
+  // Held back from the balance at once, so it cannot be asked for twice.
+  withdraw(kind, id, { amountKobo, payTo }) {
+    const value = amount(amountKobo);
+    const account = text(payTo, 80, 'Enter your bank, account number and account name');
+    if (value > this.available(kind, id)) throw new AppError(400, 'insufficient', 'That is more than you can withdraw');
+    return this.#add(kind, id, 'withdrawal', -value, { status: 'REQUESTED', note: 'Withdrawal', payTo: account }, kind);
+  }
+
+  // Finance confirms money received, or money sent, or turns a request down.
+  decide(entryId, { approve, ref }, by) {
+    const entry = this.entries.get(entryId);
+    if (!entry || !['PENDING', 'REQUESTED'].includes(entry.status)) throw new AppError(409, 'bad_state', 'Nothing is waiting here');
+    if (approve !== true) {
+      entry.status = 'REJECTED';
+      entry.note = `${entry.note} (not accepted)`;
+    } else if (entry.type === 'topup') {
+      entry.status = 'DONE';
+    } else {
+      entry.ref = this.#unused(text(ref, 40, 'Enter the bank reference'), entry.id);
+      entry.status = 'PAID';
+      const [kind, id] = entry.owner.split(':');
+      if (kind === 'company') this.#settleManaged(id, entry);
+    }
+    Object.assign(entry, { decidedAt: this.platform.now(), decidedBy: by });
+    return entry;
+  }
+
+  // Money paid to an owner also settles what their managed cars earned, so it is not paid twice.
+  #settleManaged(companyId, entry) {
+    const paid = -entry.amountKobo;
+    let left = paid;
+    this.settling = true;
+    entry.amountKobo = 0;
+    for (const a of this.managed?.agreements.values() ?? []) {
+      if (a.companyId !== companyId || !a.startedAt) continue;
+      const part = Math.min(left, this.managed.statement(a).owedToOwnerKobo ?? 0);
+      if (part <= 0) continue;
+      this.managed.payOwner(a.id, { amountKobo: part, ref: entry.ref });
+      left -= part;
+    }
+    this.settling = false;
+    Object.assign(entry, { amountKobo: -left, shownKobo: -paid });
+  }
+
+  // Money finance has received directly, without a request.
+  payment(kind, id, { amountKobo, ref }, by) {
+    return this.#add(kind, id, 'payment', amount(amountKobo), { ref: this.#unused(text(ref, 40, 'Enter the bank reference')), note: 'Payment received' }, by);
+  }
+
+  // A correction in either direction, always with a reason the person can read.
+  adjust(kind, id, { amountKobo, direction, note }, by) {
+    const why = text(note, 120, 'Say why');
+    if (!['add', 'take'].includes(direction)) throw new AppError(400, 'bad_type', 'Choose whether to add or take');
+    return this.#add(kind, id, 'adjustment', (direction === 'add' ? 1 : -1) * amount(amountKobo), { note: why }, by);
+  }
+
+  // For finance: every account with money in it, what is waiting, and what we have earned.
+  board(info) {
+    const keys = new Set([
+      ...[...this.platform.drivers.values()].filter((d) => !d.bot).map((d) => `driver:${d.id}`),
+      ...[...this.fleet.companies.keys()].map((id) => `company:${id}`),
+      ...[...this.entries.values()].map((e) => e.owner),
+      ...this.#orders().filter((o) => o.riderId && o.payment === 'wallet').map((o) => `rider:${o.riderId}`),
+    ]);
+    const accounts = [...keys].map((key) => {
+      const [kind, id] = key.split(':');
+      return { kind, id, ...info(kind, id), balanceKobo: this.balance(kind, id) };
+    }).sort((a, b) => a.balanceKobo - b.balanceKobo);
+    const waiting = [...this.entries.values()].filter((e) => ['PENDING', 'REQUESTED'].includes(e.status)).map((e) => {
+      const [kind, id] = e.owner.split(':');
+      return { id: e.id, type: e.type, kind, ...info(kind, id), amountKobo: Math.abs(e.amountKobo), ref: e.ref, payTo: e.payTo ?? '', at: e.at };
+    });
+    return {
+      limitKobo: this.limitKobo, companyFeeBps: this.companyFeeBps, payInto: this.payInto, accounts, waiting, earned: this.earned(),
+      owedToUsKobo: sum(accounts, (a) => Math.max(0, -a.balanceKobo)),
+      weOweKobo: sum(accounts, (a) => Math.max(0, a.balanceKobo)) + sum(waiting.filter((w) => w.type === 'withdrawal'), (w) => w.amountKobo),
+    };
+  }
+}

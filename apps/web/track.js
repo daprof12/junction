@@ -1,5 +1,6 @@
 // Opened by someone the passenger trusts. The code stays after "#", so it is never in server logs.
 import { $, api, card, h2, p, render, row } from '/common.js';
+import { carBlock } from '/car.js';
 import { createMap } from '/map.js';
 
 const WORDS = {
@@ -20,10 +21,14 @@ async function poll() {
     }
     render(JSON.stringify([t.state, t.driver]), () => [card(h2(WORDS[t.state]),
       row('From', t.from || 'Pickup'), row('To', t.to || 'Destination'),
-      t.driver ? row('Driver', t.driver.name) : null, t.driver ? row('Plate', t.driver.plate) : null,
+      t.driver ? row('Driver', t.driver.name) : null, t.driver ? carBlock(t.driver) : null,
       p('If you are worried and cannot reach them, call 112 and give the plate number.', 'muted'))]);
     if (['COMPLETED', 'CANCELLED', 'NO_DRIVER'].includes(t.state)) return;
   } catch (e) {
+    if (e.status === 404) {
+      $('map').hidden = true;
+      return render('invalid', () => [card(h2('This link does not work'), p('Ask the passenger to send you a new one. If you are worried about them, call 112.', 'muted'))]);
+    }
     $('error').textContent = e.message;
   }
   setTimeout(poll, 3000);
