@@ -1,0 +1,587 @@
+// Orders, dispatch and settlement. In memory: a production build moves this to
+// PostgreSQL (orders, ledger) and Redis (presence, locks). See docs/07-TDD.md.
+import { randomInt, randomUUID } from 'node:crypto';
+import {
+  AppError, CLASSES, RULES, assertPoint, defaultTariff, checkOffer, cleanList, evCanCover, fareFor,
+  minutesFor, roadKm, scoreDriver, splitFare, straightKm,
+} from './domain.js';
+
+const ACTIVE = new Set(['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS']);
+const OWN = 'Junction';
+const blur = (n) => Math.round(n * 1000) / 1000;
+const tenth = (km) => Math.round(km * 10) / 10;
+
+export class Platform {
+  constructor({ now = Date.now, partners = {}, levyKobo = 0 } = {}) {
+    this.now = now;
+    this.partners = partners; // id -> { name, secret, supplyBps, demandBps }
+    this.levyKobo = levyKobo;
+    this.tariff = defaultTariff();
+    this.partnerSettings = {}; // suspensions and fee shares changed by operations
+    this.drivers = new Map();
+    this.orders = new Map();
+    this.quotes = new Map();
+    this.idem = new Map();
+    this.ledger = [];
+    this.incidents = [];
+    this.onComplete = [];
+  }
+
+  operatorName(partnerId) {
+    return partnerId ? this.partners[partnerId].name : OWN;
+  }
+
+  fare(vehicleClass, km, minutes) {
+    return fareFor(vehicleClass, km, minutes, 1, this.tariff.classes[vehicleClass]);
+  }
+
+  suspended(partnerId) {
+    return !!this.partners[partnerId]?.suspended;
+  }
+
+  testing(partnerId) {
+    return !!this.partners[partnerId]?.testing;
+  }
+
+  // A company that has no app of its own (managed) is billed like our own rides.
+  #feeInputs(order, d) {
+    const connected = (id) => (id && !this.partners[id].managed ? this.partners[id] : null);
+    const supply = connected(d.partnerId);
+    const demand = connected(order.sourcePartner);
+    const agreed = (id, key) => order.rates?.shares[id]?.[key];
+    return {
+      ownBps: order.rates?.own, networkBps: order.rates?.network,
+      supplyBps: supply ? agreed(d.partnerId, 'supplyBps') ?? supply.supplyBps : 0,
+      demandBps: demand ? agreed(order.sourcePartner, 'demandBps') ?? demand.demandBps : 0,
+      partnerInvolved: !!(supply || demand), levy: this.levyKobo,
+    };
+  }
+
+  // ---- drivers ----
+  addDriver({ name, vehicleClass = 'economy', plate, ev = false, rangeKm = 0, partnerId = null, verified = false, rating = 4.8, bot = false, hasVehicle = true, licenceNo = '', ninLast4 = '', features = [], deliveries = true }) {
+    if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    const driver = {
+      id: randomUUID(), mapRef: randomUUID(), name: String(name || '').trim().slice(0, 40), vehicleClass,
+      plate: String(plate || '').trim().toUpperCase().slice(0, 12), ev: !!ev, rangeKm: Math.max(0, Number(rangeKm) || 0),
+      partnerId, verified, rating, bot, online: false, location: null, lastSeen: 0, idleSince: this.now(),
+      offered: 0, accepted: 0, completed: 0, lock: null, earningsKobo: 0,
+      features: cleanList(features).filter((x) => x !== 'ev'),
+      deliveries: CLASSES[vehicleClass].modes.includes('delivery') && (deliveries !== false || !CLASSES[vehicleClass].modes.includes('ride')),
+      hasVehicle, licenceNo: String(licenceNo).trim().slice(0, 30), ninLast4: String(ninLast4).trim().slice(-4), rejection: '',
+    };
+    if (!driver.name || (hasVehicle && !driver.plate)) throw new AppError(400, 'bad_driver', 'Name and plate are required');
+    this.drivers.set(driver.id, driver);
+    return driver;
+  }
+
+  driver(id) {
+    const d = this.drivers.get(id);
+    if (!d) throw new AppError(404, 'no_driver', 'Driver not found');
+    return d;
+  }
+
+  setPresence(driverId, { online, location, rangeKm, shared }) {
+    const d = this.driver(driverId);
+    if (typeof shared === 'boolean') d.shared = shared;
+    if (online && !d.verified) throw new AppError(403, 'not_verified', 'Documents are not verified yet');
+    if (online && !d.hasVehicle) throw new AppError(403, 'no_vehicle', 'You need a vehicle first. See Work plans.');
+    const blocked = online && this.blocker?.(d);
+    if (blocked) throw new AppError(403, 'blocked', blocked);
+    if (!online && d.lock) throw new AppError(409, 'busy', 'Finish or decline the current trip first');
+    if (location) d.location = assertPoint(location, 'location');
+    if (online && !d.location) throw new AppError(400, 'bad_location', 'Location is required to go online');
+    if (Number.isFinite(rangeKm)) d.rangeKm = Math.max(0, rangeKm);
+    if (online && !d.online) d.idleSince = this.now();
+    d.online = !!online;
+    d.lastSeen = this.now();
+    this.tick();
+    return d;
+  }
+
+  // A new name is a new identity claim, so it is reviewed again.
+  renameDriver(driverId, name) {
+    const d = this.driver(driverId);
+    const next = String(name ?? '').trim().slice(0, 40);
+    if (!next) throw new AppError(400, 'missing_field', 'Name is required');
+    if (next === d.name) return;
+    if (d.lock) throw new AppError(409, 'busy', 'Finish the current trip first');
+    Object.assign(d, { name: next, verified: false, online: false, rejection: '' });
+  }
+
+  // Returns true when the vehicle itself changed and must be reviewed again.
+  updateVehicle(driverId, { plate, vehicleClass, features, deliveries, rangeKm }) {
+    const d = this.driver(driverId);
+    if (d.lock) throw new AppError(409, 'busy', 'Finish the current trip first');
+    const cls = vehicleClass ?? d.vehicleClass;
+    if (!Object.hasOwn(CLASSES, cls)) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    const number = String(plate ?? d.plate).trim().toUpperCase().slice(0, 12);
+    if (!number) throw new AppError(400, 'missing_field', 'Plate number is required');
+    const changed = number !== d.plate || cls !== d.vehicleClass;
+    Object.assign(d, {
+      plate: number, vehicleClass: cls, hasVehicle: true,
+      features: features ? cleanList(features).filter((x) => x !== 'ev') : d.features,
+      deliveries: CLASSES[cls].modes.includes('delivery') && (deliveries !== false || !CLASSES[cls].modes.includes('ride')),
+      rangeKm: Number.isFinite(rangeKm) ? Math.max(0, rangeKm) : d.rangeKm,
+    });
+    if (changed) Object.assign(d, { verified: false, online: false, rejection: '' });
+    return changed;
+  }
+
+  // Account deletion: personal details go, the money records stay without them.
+  erasePerson(role, id) {
+    const mine = (o) => (role === 'rider' ? o.riderId === id : o.driverId === id);
+    for (const o of this.orders.values()) {
+      if (mine(o) && ACTIVE.has(o.state)) throw new AppError(409, 'ride_in_progress', 'Finish or cancel your current trip first');
+    }
+    if (role === 'driver') {
+      const d = this.driver(id);
+      if (d.lock) throw new AppError(409, 'busy', 'Finish the current trip first');
+      Object.assign(d, { name: 'Deleted driver', plate: '', licenceNo: '', ninLast4: '', online: false, verified: false, rejection: 'Account deleted', location: null });
+      return;
+    }
+    for (const o of this.orders.values()) {
+      if (mine(o) && o.parcel) Object.assign(o.parcel, { recipientName: '', recipientPhone: '', description: '' });
+    }
+  }
+
+  touch(driverId) {
+    this.driver(driverId).lastSeen = this.now();
+  }
+
+  // ---- quotes ----
+  candidates(order, radiusKm) {
+    const now = this.now();
+    const found = [];
+    for (const d of this.drivers.values()) {
+      if (!d.online || !d.verified || d.lock || d.vehicleClass !== order.vehicleClass) continue;
+      if (!d.bot && now - d.lastSeen > RULES.staleMs) continue;
+      if (order.operator !== undefined && d.partnerId !== order.operator) continue;
+      if (order.excluded?.has(d.id) || this.blocker?.(d) || this.suspended(d.partnerId)) continue;
+      if ((this.testing(d.partnerId) || this.testing(order.sourcePartner)) && d.partnerId !== order.sourcePartner) continue;
+      if (order.mode === 'delivery' && !d.deliveries) continue;
+      if (order.requirements?.some((r) => (r === 'ev' ? !d.ev : !d.features.includes(r)))) continue;
+      const pickupKm = straightKm(d.location, order.pickup);
+      if (pickupKm > radiusKm || !evCanCover(d, pickupKm, order.km)) continue;
+      found.push({ driver: d, pickupKm, score: scoreDriver(d, pickupKm, radiusKm, now) });
+    }
+    return found.sort((a, b) => b.score - a.score);
+  }
+
+  quote(riderId, { pickup, dropoff, mode = 'ride', requirements, weightKg }) {
+    if (!['ride', 'delivery'].includes(mode)) throw new AppError(400, 'bad_mode', 'Choose a ride or a delivery');
+    if (mode === 'delivery' && !(Number.isFinite(weightKg) && weightKg > 0 && weightKg <= CLASSES.van.maxKg)) {
+      throw new AppError(400, 'bad_weight', `Package weight must be above 0 and at most ${CLASSES.van.maxKg} kg`);
+    }
+    const needs = cleanList(requirements);
+    const from = assertPoint(pickup, 'pickup');
+    const to = assertPoint(dropoff, 'dropoff');
+    const km = roadKm(from, to);
+    if (km < 0.3 || km > 100) throw new AppError(400, 'bad_trip', 'Trip must be between 0.3 and 100 km');
+    const minutes = minutesFor(km);
+    const widest = RULES.radiiKm.at(-1);
+    const options = [];
+    for (const vehicleClass of Object.keys(CLASSES)) {
+      const spec = CLASSES[vehicleClass];
+      if (km > (spec.maxKm ?? Infinity) || !spec.modes.includes(mode)) continue;
+      if (mode === 'delivery' && weightKg > spec.maxKg) continue;
+      const fareKobo = this.fare(vehicleClass, km, minutes);
+      const near = this.candidates({ vehicleClass, pickup: from, km, mode, requirements: needs }, widest);
+      const byOperator = new Map();
+      for (const c of near) {
+        const best = byOperator.get(c.driver.partnerId);
+        if (!best || c.pickupKm < best.pickupKm) byOperator.set(c.driver.partnerId, c);
+      }
+      const eta = (c) => minutesFor(c.pickupKm * 1.35);
+      const base = { vehicleClass, label: CLASSES[vehicleClass].label, fareKobo };
+      options.push({
+        ...base, optionId: `${vehicleClass}:any`, operatorName: 'Fastest available',
+        etaMin: near.length ? Math.min(...near.map(eta)) : null, ev: false, available: near.length > 0,
+      });
+      for (const [partnerId, c] of byOperator) {
+        options.push({
+          ...base, optionId: `${vehicleClass}:${partnerId ?? 'own'}`, operator: partnerId,
+          operatorName: this.operatorName(partnerId), etaMin: eta(c), ev: c.driver.ev, available: true,
+        });
+      }
+    }
+    const quote = { id: randomUUID(), riderId, pickup: from, dropoff: to, km, minutes, mode, requirements: needs, weightKg: mode === 'delivery' ? weightKg : null, options, expiresAt: this.now() + RULES.quoteMs };
+    this.quotes.set(quote.id, quote);
+    return quote;
+  }
+
+  // ---- orders ----
+  createOrder(riderId, { quoteId, optionId, offerKobo, payment = 'cash', parcel }, idemKey) {
+    if (!idemKey) throw new AppError(400, 'idempotency_required', 'Idempotency-Key header is required');
+    const key = `${riderId}|${idemKey}`;
+    if (this.idem.has(key)) return this.orders.get(this.idem.get(key));
+    const quote = this.quotes.get(quoteId);
+    if (!quote || quote.riderId !== riderId) throw new AppError(404, 'no_quote', 'Quote not found');
+    if (quote.expiresAt < this.now()) throw new AppError(409, 'quote_expired', 'Price expired, please refresh');
+    const option = quote.options.find((o) => o.optionId === optionId);
+    if (!option) throw new AppError(400, 'bad_option', 'Unknown ride option');
+    for (const o of this.orders.values()) {
+      if (o.riderId === riderId && ACTIVE.has(o.state)) throw new AppError(409, 'ride_in_progress', 'You already have a ride in progress');
+    }
+    const fareKobo = offerKobo == null ? option.fareKobo : checkOffer(option.fareKobo, offerKobo);
+    const order = this.#newOrder({
+      riderId, sourcePartner: null, pickup: quote.pickup, dropoff: quote.dropoff, km: quote.km,
+      vehicleClass: option.vehicleClass, fareKobo, payment: payment === 'transfer' ? 'transfer' : 'cash',
+      operator: option.operator, mode: quote.mode, requirements: quote.requirements, estimateKobo: option.fareKobo,
+      parcel: quote.mode === 'delivery' ? this.#parcel(parcel, quote.weightKg) : null,
+    });
+    this.idem.set(key, order.id);
+    this.#dispatch(order);
+    return order;
+  }
+
+  partnerOrder(partnerId, { partnerRef, pickup, dropoff, vehicleClass, fareKobo }) {
+    if (!partnerRef) throw new AppError(400, 'ref_required', 'partnerRef is required');
+    const key = `partner:${partnerId}|${partnerRef}`;
+    if (this.idem.has(key)) return this.orders.get(this.idem.get(key));
+    const from = assertPoint(pickup, 'pickup');
+    const to = assertPoint(dropoff, 'dropoff');
+    const km = roadKm(from, to);
+    if (km < 0.3 || km > 100) throw new AppError(400, 'bad_trip', 'Trip must be between 0.3 and 100 km');
+    if (!CLASSES[vehicleClass]?.modes.includes('ride')) throw new AppError(400, 'bad_class', 'Partner orders are rides only for now');
+    if (km > (CLASSES[vehicleClass]?.maxKm ?? Infinity)) throw new AppError(400, 'bad_trip', 'Trip too long for this vehicle');
+    const fare = checkOffer(this.fare(vehicleClass, km, minutesFor(km)), fareKobo);
+    const order = this.#newOrder({
+      riderId: null, sourcePartner: partnerId, partnerRef: String(partnerRef).slice(0, 64),
+      pickup: from, dropoff: to, km, vehicleClass, fareKobo: fare, payment: 'partner', operator: undefined,
+      mode: 'ride', requirements: [], estimateKobo: fare, parcel: null,
+    });
+    this.idem.set(key, order.id);
+    this.#dispatch(order);
+    return order;
+  }
+
+  #parcel(input, weightKg) {
+    const text = (value, max) => String(value ?? '').trim().slice(0, max);
+    const parcel = {
+      description: text(input?.description, 120), recipientName: text(input?.recipientName, 40),
+      recipientPhone: text(input?.recipientPhone, 20), payer: input?.payer === 'recipient' ? 'recipient' : 'sender', weightKg,
+    };
+    if (!parcel.description || !parcel.recipientName || !/^\+?[\d ]{7,20}$/.test(parcel.recipientPhone)) {
+      throw new AppError(400, 'bad_parcel', 'Describe the package and give the recipient’s name and phone');
+    }
+    if (input.noProhibitedItems !== true) throw new AppError(400, 'bad_parcel', 'Confirm the package holds nothing illegal or dangerous');
+    return parcel;
+  }
+
+  // The rider may raise the price while we are still looking for a driver.
+  raisePrice(riderId, orderId, offerKobo) {
+    const order = this.order(orderId);
+    if (order.riderId !== riderId) throw new AppError(403, 'not_yours', 'Not your ride');
+    if (order.state !== 'SEARCHING') throw new AppError(409, 'bad_state', `Order is ${order.state}`);
+    const fare = checkOffer(order.estimateKobo, offerKobo);
+    if (fare <= order.fareKobo) throw new AppError(400, 'not_higher', 'Offer more than the current price');
+    if (order.offer) this.#release(order.offer.driverId);
+    order.offer = null;
+    order.fareKobo = fare;
+    order.excluded = new Set(order.cancelledBy); // those who declined may want the new price
+    order.searchSince = this.now();
+    this.#log(order, 'price_raised');
+    this.#dispatch(order);
+    return order;
+  }
+
+  #newOrder(fields) {
+    const order = {
+      id: randomUUID(), ...fields, test: this.testing(fields.sourcePartner), state: 'SEARCHING', driverId: null, offer: null, excluded: new Set(), cancelledBy: new Set(),
+      dropoffCode: String(randomInt(0, 10000)).padStart(4, '0'), codeTries: 0,
+      pin: String(randomInt(0, 10000)).padStart(4, '0'), pinTries: 0, createdAt: this.now(),
+      searchSince: this.now(), acceptedAt: null, cancelFeeKobo: 0, split: null, events: [],
+      rates: {
+        own: this.tariff.ownFeeBps, network: this.tariff.networkFeeBps, cancelFeeKobo: this.tariff.cancelFeeKobo,
+        shares: Object.fromEntries(Object.entries(this.partners).map(([id, x]) => [id, { supplyBps: x.supplyBps, demandBps: x.demandBps }])),
+      },
+    };
+    this.orders.set(order.id, order);
+    this.#log(order, 'created');
+    return order;
+  }
+
+  order(id) {
+    const o = this.orders.get(id);
+    if (!o) throw new AppError(404, 'no_order', 'Order not found');
+    return o;
+  }
+
+  #log(order, type) {
+    order.events.push({ type, at: this.now() });
+    this.onLog?.(order, type);
+  }
+
+  #move(order, from, to) {
+    if (!from.includes(order.state)) throw new AppError(409, 'bad_state', `Order is ${order.state}`);
+    order.state = to;
+    this.#log(order, to);
+  }
+
+  preview(order, driver) {
+    return splitFare({ fare: order.fareKobo, ...this.#feeInputs(order, driver) });
+  }
+
+  open(fields) {
+    return this.#newOrder(fields);
+  }
+
+  note(order, type) {
+    this.#log(order, type);
+  }
+
+  giveUp(order) {
+    this.#move(order, ['SEARCHING'], 'NO_DRIVER');
+  }
+
+  // ---- dispatch ----
+  #dispatch(order) {
+    if (order.shared || order.state !== 'SEARCHING' || order.offer) return; // shared rides are matched by Pool
+    for (const radius of RULES.radiiKm) {
+      const [best] = this.candidates(order, radius);
+      if (!best) continue;
+      const d = best.driver;
+      d.lock = order.id;
+      d.offered += 1;
+      order.offer = { driverId: d.id, pickupKm: best.pickupKm, radiusKm: radius, expiresAt: this.now() + RULES.offerMs };
+      this.#log(order, 'offered');
+      return;
+    }
+  }
+
+  #release(driverId) {
+    const d = this.drivers.get(driverId);
+    if (d) {
+      d.lock = this.holds?.(driverId) ?? null;
+      d.idleSince = this.now();
+    }
+  }
+
+  // Expire offers, retry searches. Safe to call at any time.
+  tick() {
+    const now = this.now();
+    for (const order of this.orders.values()) {
+      if (order.shared || order.state !== 'SEARCHING') continue;
+      if (order.offer && order.offer.expiresAt <= now) {
+        order.excluded.add(order.offer.driverId);
+        this.#release(order.offer.driverId);
+        order.offer = null;
+        this.#log(order, 'offer_expired');
+      }
+      if (!order.offer && now - order.searchSince >= RULES.searchMs) this.#move(order, ['SEARCHING'], 'NO_DRIVER');
+      else this.#dispatch(order);
+    }
+  }
+
+  respond(driverId, orderId, accept) {
+    this.tick();
+    const order = this.order(orderId);
+    if (order.state !== 'SEARCHING' || order.offer?.driverId !== driverId) {
+      throw new AppError(409, 'offer_gone', 'This offer is no longer available');
+    }
+    const d = this.driver(driverId);
+    if (accept) {
+      order.offer = null;
+      order.driverId = driverId;
+      order.acceptedAt = this.now();
+      d.accepted += 1;
+      this.#move(order, ['SEARCHING'], 'ACCEPTED');
+    } else {
+      order.offer = null;
+      order.excluded.add(driverId);
+      this.#release(driverId);
+      this.#log(order, 'declined');
+      this.#dispatch(order);
+    }
+    return order;
+  }
+
+  #assigned(driverId, orderId) {
+    const order = this.order(orderId);
+    if (order.driverId !== driverId) throw new AppError(403, 'not_yours', 'Not your trip');
+    return order;
+  }
+
+  arrived(driverId, orderId) {
+    const order = this.#assigned(driverId, orderId);
+    this.#move(order, ['ACCEPTED'], 'ARRIVED');
+    return order;
+  }
+
+  start(driverId, orderId, pin) {
+    const order = this.#assigned(driverId, orderId);
+    if (order.state !== 'ARRIVED') throw new AppError(409, 'bad_state', `Order is ${order.state}`);
+    if (order.pinTries >= RULES.pinAttempts) throw new AppError(429, 'pin_locked', 'Too many wrong PINs, contact support');
+    if (String(pin) !== order.pin) {
+      order.pinTries += 1;
+      throw new AppError(400, 'wrong_pin', 'Wrong PIN');
+    }
+    this.#move(order, ['ARRIVED'], 'IN_PROGRESS');
+    return order;
+  }
+
+  complete(driverId, orderId, code) {
+    const order = this.#assigned(driverId, orderId);
+    // A delivery ends only with the code the sender gave the recipient.
+    if (order.mode === 'delivery' && order.state === 'IN_PROGRESS') {
+      if (order.codeTries >= RULES.pinAttempts) throw new AppError(429, 'pin_locked', 'Too many wrong codes, contact support');
+      if (String(code) !== order.dropoffCode) {
+        order.codeTries += 1;
+        throw new AppError(400, 'wrong_pin', 'Wrong delivery code');
+      }
+    }
+    this.#move(order, ['IN_PROGRESS'], 'COMPLETED');
+    const d = this.driver(driverId);
+    order.split = splitFare({
+      fare: order.fareKobo,
+      ...this.#feeInputs(order, d),
+    });
+    this.ledger.push({ orderId: order.id, supplyPartnerId: d.partnerId, demandPartnerId: order.sourcePartner, at: this.now(), ...order.split });
+    d.completed += 1;
+    d.earningsKobo += order.split.driverNet;
+    if (d.ev) d.rangeKm = Math.max(0, d.rangeKm - order.km);
+    d.location = order.dropoff;
+    for (const hook of this.onComplete) hook(order, d);
+    this.#release(driverId);
+    this.tick();
+    return order;
+  }
+
+  riderCancel(riderId, orderId) {
+    const order = this.order(orderId);
+    if (order.riderId !== riderId) throw new AppError(403, 'not_yours', 'Not your ride');
+    const late = order.acceptedAt && this.now() - order.acceptedAt > RULES.cancelFreeMs;
+    this.#move(order, ['SEARCHING', 'ACCEPTED', 'ARRIVED'], 'CANCELLED');
+    if (late) order.cancelFeeKobo = order.rates?.cancelFeeKobo ?? RULES.cancelFeeKobo;
+    this.#release(order.offer?.driverId ?? order.driverId);
+    order.offer = null;
+    this.tick();
+    return order;
+  }
+
+  driverCancel(driverId, orderId) {
+    const order = this.#assigned(driverId, orderId);
+    this.#move(order, ['ACCEPTED', 'ARRIVED'], 'SEARCHING');
+    order.excluded.add(driverId);
+    order.cancelledBy.add(driverId);
+    order.driverId = null;
+    order.acceptedAt = null;
+    order.pinTries = 0;
+    order.searchSince = this.now();
+    this.#release(driverId);
+    this.#dispatch(order);
+    return order;
+  }
+
+  // Operations may end a trip that has not started. The rider pays nothing.
+  adminCancel(orderId) {
+    const order = this.order(orderId);
+    this.#move(order, ['SEARCHING', 'ACCEPTED', 'ARRIVED'], 'CANCELLED');
+    const driverId = order.offer?.driverId ?? order.driverId;
+    order.offer = null;
+    this.#release(driverId);
+    this.tick();
+    return order;
+  }
+
+  sos(order, role, location) {
+    this.#log(order, 'sos');
+    return this.#incident(role, order.id, order.driverId, location);
+  }
+
+  // SOS raised outside a trip, or before one is assigned.
+  alert(role, userId, location) {
+    return this.#incident(role, null, role === 'driver' ? userId : null, location);
+  }
+
+  #incident(role, orderId, driverId, location) {
+    const point = location && Number.isFinite(location.lat) && Number.isFinite(location.lng)
+      ? { lat: location.lat, lng: location.lng } : null;
+    const incident = { id: randomUUID(), orderId, driverId, reason: '', raisedBy: role, location: point, status: 'OPEN', at: this.now() };
+    this.incidents.push(incident);
+    return incident;
+  }
+
+  availableCars() {
+    return [...this.drivers.values()]
+      .filter((d) => d.online && d.verified && !d.lock && !this.blocker?.(d) && !this.suspended(d.partnerId) && !this.testing(d.partnerId) && (d.bot || this.now() - d.lastSeen <= RULES.staleMs))
+      .map((d) => this.#mapCar(d));
+  }
+
+  // What a rider may see of a vehicle that is not theirs: no identity, rounded position.
+  #mapCar(d) {
+    return {
+      ref: d.mapRef, lat: blur(d.location.lat), lng: blur(d.location.lng), vehicleClass: d.vehicleClass, ev: d.ev,
+      features: d.features, deliveries: d.deliveries, operatorName: this.operatorName(d.partnerId),
+    };
+  }
+
+  // Progress of a search, so the rider knows what is happening.
+  #search(order) {
+    const offered = order.offer && this.drivers.get(order.offer.driverId);
+    const radiusKm = order.offer?.radiusKm ?? RULES.radiiKm.at(-1);
+    const count = (type) => order.events.filter((e) => e.type === type).length;
+    const km = offered && roadKm(offered.location, order.pickup);
+    return {
+      radiusKm, nearby: this.candidates(order, radiusKm).length + (offered ? 1 : 0),
+      asked: count('offered'), declined: count('declined') + count('offer_expired'),
+      candidate: offered ? {
+        ...this.#mapCar(offered), distanceKm: tenth(km), etaMin: minutesFor(km),
+        secondsLeft: Math.max(0, Math.ceil((order.offer.expiresAt - this.now()) / 1000)),
+      } : null,
+    };
+  }
+
+  // ---- views: each audience sees only what it needs ----
+  view(order, audience) {
+    const d = order.driverId ? this.drivers.get(order.driverId) : null;
+    const base = {
+      id: order.id, state: order.state, vehicleClass: order.vehicleClass, fareKobo: order.fareKobo,
+      payment: order.payment, pickup: order.pickup, dropoff: order.dropoff, km: Math.round(order.km * 10) / 10,
+      source: order.sourcePartner ? this.operatorName(order.sourcePartner) : OWN,
+      mode: order.mode, requirements: order.requirements, shared: !!order.shared,
+      parcel: order.parcel && { description: order.parcel.description, weightKg: order.parcel.weightKg, payer: order.parcel.payer },
+    };
+    const live = ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'].includes(order.state);
+    if (audience === 'rider') {
+      const goal = order.state === 'ACCEPTED' ? order.pickup : order.state === 'IN_PROGRESS' ? order.dropoff : null;
+      const km = d && goal ? roadKm(d.location, goal) : null;
+      return {
+        ...base, cancelFeeKobo: order.cancelFeeKobo, estimateKobo: order.estimateKobo, parcel: order.parcel,
+        dropoffCode: order.mode === 'delivery' && live ? order.dropoffCode : undefined,
+        pin: ['ACCEPTED', 'ARRIVED'].includes(order.state) ? order.pin : undefined,
+        // The assigned driver's live position is shared only while the job is running.
+        driver: d && {
+          name: d.name, plate: d.plate, rating: d.rating, ev: d.ev, operatorName: this.operatorName(d.partnerId),
+          ...(live && { ref: d.mapRef, lat: d.location.lat, lng: d.location.lng, vehicleClass: d.vehicleClass }),
+        },
+        etaMin: km === null ? undefined : minutesFor(km), distanceKm: km === null ? undefined : tenth(km),
+        search: order.state === 'SEARCHING' ? this.#search(order) : undefined,
+      };
+    }
+    // Recipient contact is shown only to the driver carrying the package.
+    if (audience === 'driver') return { ...base, split: order.split, parcel: live ? order.parcel : base.parcel };
+    return { ...base, partnerRef: order.partnerRef, driver: d && { name: d.name, plate: d.plate } };
+  }
+
+  driverState(driverId) {
+    this.tick();
+    const d = this.driver(driverId);
+    const order = d.lock ? this.orders.get(d.lock) : null;
+    let offer = null;
+    let trip = null;
+    if (order?.state === 'SEARCHING') {
+      const preview = splitFare({ fare: order.fareKobo, ...this.#feeInputs(order, d) });
+      offer = {
+        ...this.view(order, 'driver'), split: preview, pickupKm: Math.round(order.offer.pickupKm * 10) / 10,
+        secondsLeft: Math.max(0, Math.ceil((order.offer.expiresAt - this.now()) / 1000)),
+      };
+    } else if (order) {
+      trip = this.view(order, 'driver');
+    }
+    return {
+      driver: { ref: d.mapRef, lat: d.location?.lat, lng: d.location?.lng, vehicleClass: d.vehicleClass, name: d.name, plate: d.plate, verified: d.verified, rejection: d.rejection, hasVehicle: d.hasVehicle, online: d.online, ev: d.ev, rangeKm: Math.round(d.rangeKm), operatorName: this.operatorName(d.partnerId) },
+      earningsKobo: d.earningsKobo, trips: d.completed, offer, trip,
+    };
+  }
+}

@@ -1,0 +1,288 @@
+# Company and car dealer platform
+
+For companies, fleet owners and car dealers who have vehicles but no app. They register, get verified, add vehicles, publish their terms and manage drivers here.
+
+## 1. Who does what
+
+| Role | Can do |
+|---|---|
+| Company or dealer | Register, add vehicles, publish work plans, approve applicants, assign cars, record payments, keep notes, see drivers' alerts and requests |
+| Driver | Sign up, wait for review, read plans, accept terms and apply, see statement, drive |
+| Rider | See every free car from every operator, book, get help |
+| Junction operations | Verify companies and drivers, handle SOS and support, keep the audit log |
+
+## 2. Flow: from parked car to earning driver
+
+```mermaid
+flowchart LR
+  A[Dealer registers with CAC number] --> B{Junction review}
+  B -- approved --> C[Add vehicles] --> D[Publish work plan]
+  E[Driver signs up] --> F{Junction review}
+  F -- approved --> G[Reads and accepts terms] --> H[Application]
+  D --> G
+  H --> I{Company approves and assigns car} --> J[Contract active] --> K[Driver goes online] --> L[Trips, statement, payments]
+  L -- own plan paid in full --> M[Vehicle belongs to driver]
+```
+
+## 3. Work plans
+
+| Type | What the driver owes | Ends when |
+|---|---|---|
+| Drive to own | Deposit, then a fixed amount per day or week, up to the total price | Total is paid; vehicle marked as the driver's |
+| Rent to drive | Deposit, then a fixed amount per day or week | Either side ends it |
+| Commission | A share of each completed fare (at most 40%) | Either side ends it |
+| Salary | Nothing; the company records salary paid | Either side ends it |
+| Other | Terms in words; no automatic charges | Either side ends it |
+
+Money rules:
+- A company plan is a contract between company and driver. It is **separate from** the 10% cap on platform and connected-partner fees, and is shown on its own line before a driver accepts a ride.
+- Companies without their own app pay the own-ride platform fee (proposed 8%). Operators connected by the handshake pay the 3% network fee.
+- Junction **records** payments. It does not collect or hold money.
+
+## 4. Requirements
+
+| ID | Requirement | Built |
+|---|---|---|
+| FLT-1 | A company shall be verified before adding vehicles or plans | Yes |
+| FLT-2 | A driver shall be verified before going online or being assigned a car | Yes (review step; no real identity check) |
+| FLT-3 | Plan terms shall be frozen when the driver accepts them | Yes |
+| FLT-4 | A driver shall have at most one active contract; a vehicle one driver | Yes |
+| FLT-5 | A payment reference shall be counted once | Yes |
+| FLT-6 | Drive-to-own payments shall not exceed the total price | Yes |
+| FLT-7 | A company shall see only its own drivers, vehicles, requests and alerts | Yes |
+| FLT-8 | Ending a contract shall take the driver offline and free the car | Yes |
+| FLT-9 | Riders shall see free cars from all operators, with positions blurred and no identities | Yes |
+| FLT-10 | SOS shall reach operations and the driver's company | Yes (on screen only) |
+| FLT-11 | Emergency words to the assistant shall get the 112 message without calling the AI | Yes (English keywords) |
+| FLT-12 | The assistant shall only explain, never change records | Yes |
+| FLT-13 | Drivers shall confirm payments the company records, and dispute them | No |
+| FLT-14 | Company staff shall have separate logins and roles | No |
+| FLT-15 | Phone OTP for riders; NIN, licence, liveness and CAC checks through licensed vendors | No |
+| FLT-16 | Document uploads with expiry reminders | No |
+| FLT-17 | Payment collection through a licensed provider, with receipts | No |
+| FLT-18 | Reminders, late-payment grace rules and a fair repossession process | No |
+
+## 5. Data added
+
+`company` (status, registration number) · `vehicle` (plate unique, status) · `plan` (type, amounts in kobo) · `application` (frozen terms) · `contract` (paid, commission, status) · `payment` (unique reference per contract) · `ticket` · `note` · `incident` · `audit`.
+
+## 6. Verification
+
+| Who | Production check | Prototype |
+|---|---|---|
+| Rider | Phone one-time code | None |
+| Driver | NIN, licence, liveness selfie, state driver badge | Licence number and last 4 NIN digits, manual approval |
+| Company | CAC lookup, director identity, address, insurance | CAC number typed in, manual approval |
+| Vehicle | Registration papers, insurance, roadworthiness, ownership | Plate only |
+
+A manual "approve" button is not verification. Do not describe users as verified to the public until the production checks exist.
+
+## 7. CRM and support
+
+Built: company driver list with status, trips, statement and private notes; support requests from riders and drivers with replies; SOS queue with acknowledge and resolve.
+
+Later: lead pipeline for applicants, message templates, service-level timers, broadcast notices, ratings and complaints history, document expiry board.
+
+## 8. Maps, live tracking and motion
+
+Built (`apps/web/map.js`): an animated vector map with a moving camera, zoom and recentre, filters (vehicle type, company, electric, air conditioning, boot, seats, child seat), tap a vehicle for distance and time, and Google Maps directions for drivers. **The roads are illustrative, not real streets**, and distances are straight-line × 1.35.
+
+| Stage | Camera | What the rider sees |
+|---|---|---|
+| Browsing | Around pickup | Free vehicles moving, count and nearest distance |
+| Searching | Pickup and asked driver | Radar pulse, search radius, distance line, answer timer, activity log |
+| Accepted | Driver and pickup | Vehicle gliding closer, distance and minutes, plate and PIN |
+| Arrived | Close on pickup | PIN |
+| On the way | Vehicle and destination | Distance and time left |
+
+Motion is switched off for people who ask their device to reduce it.
+
+Privacy: before acceptance a rider sees only type, company, features and a rounded position. The assigned driver's exact position is shared only during the job. Each vehicle has a stable map ID while the server runs, so a free vehicle could be followed over time; rotate these IDs before launch.
+
+Production: a map SDK (Mapbox, Google or OpenStreetMap-based) with search, live routing and ETA, offline tiles, and real GPS from the driver app over a push connection. In the prototype only demo bots move and the screen asks the server every second.
+
+## 9. AI assistant
+
+- Server-side only; the key never reaches the phone. Model: Claude (`claude-opus-5-5`), low effort.
+- Sends the question, role, verification status and, for drivers, plan type and balances. No names, plates or locations.
+- Falls back to built-in help without a key. Limit: 20 questions per 10 minutes per user.
+- Before launch: tell users their questions go to an AI provider, cover it in the data protection assessment, test answers in English and Pidgin, and review samples for wrong advice.
+
+## 10. Risks that need a lawyer before launch
+
+- Drive-to-own is likely hire purchase or credit: consumer protection, repossession rules and possibly lending licences apply.
+- Company control over drivers may make them employees in law.
+- High commissions or unclear terms can trap drivers. Proposal: show a worked weekly example before acceptance, a cooling-off period, and platform review of plan terms.
+- Recording another party's payments invites disputes: add driver confirmation (FLT-13) before relying on statements.
+
+## 11. What we can and cannot promise
+
+More verified cars and one shared pool should **reduce** waiting. They cannot guarantee a car: night hours, outskirts and strikes will still leave gaps. Do not advertise "never stranded".
+
+## 12. Next features to consider
+
+Scheduled and airport pre-booking, "tell me when a car is free", USSD booking, shared rides, charging-station finder for electric vehicles, driver savings toward ownership, insurance bundles, fuel and maintenance records for fleets.
+
+## 13. Driver bonus campaigns
+
+A verified company runs campaigns for its own contracted drivers. Templates: trip quest, fuel support, EV charging bonus, weekend, peak hour, custom.
+
+| Setting | Choices |
+|---|---|
+| Reward | Once when a trip target is reached, or on every qualifying trip |
+| Budget | Total cap; no reward is added beyond it |
+| Time | Start and end date, days of week, hours (may run past midnight), repeat once, daily or weekly |
+| Filters | Electric or fuel vehicle, rides or deliveries, minimum distance |
+| Anti-abuse | Limit on trips counted from the same rider |
+
+Rules: terms cannot be edited after publishing; stopping keeps earned rewards owed; the company pays and records a reference. Fuel and charging support are trip-based; no fuel receipts or charger data are checked.
+
+Later: platform-funded campaigns, rider promotions, streaks, tiers, driver confirmation of payment. Review targets for fatigue and add a daily driving-hours limit before launch.
+
+## 14. Price and vehicle requirements
+
+- The rider may offer 85% to 130% of the shown price, and raise it (same ceiling) while no driver has accepted.
+- Requirements: air conditioning, large boot, 6+ seats, child seat, electric. Only matching drivers get the request. Features are self-declared and need inspection.
+- Not built: several drivers counter-offering for the rider to choose, as inDrive does.
+
+## 15. Package delivery
+
+| Step | Rule |
+|---|---|
+| Book | Weight, description, recipient name and phone, who pays, confirmation of no prohibited items |
+| Vehicles | Motorbike up to 25 kg, keke 100 kg, car 150 kg, van 800 kg |
+| Privacy | Driver sees recipient details only after accepting and until delivery |
+| Pickup | Sender's 4-digit PIN |
+| Drop-off | Recipient's 4-digit code; 5 wrong tries locks it for support |
+
+Not built: recipient SMS or tracking link, photo proof, multiple stops, returns, cash on delivery for goods, insurance, delivery orders from partner apps.
+
+Check with a lawyer before launch: courier licensing, liability for lost goods, and local motorbike restrictions.
+
+## 16. Documents and verification (implemented)
+
+| Who | Required before approval | Optional |
+|---|---|---|
+| Driver | Licence (with expiry), NIN slip, photo of face; with own vehicle: vehicle papers, insurance (with expiry) | Roadworthiness |
+| Company | CAC certificate, director's ID | Proof of address, fleet insurance |
+
+- JPEG, PNG or PDF, 5 MB, type checked from the file's contents. Only the owner and operations can open a file; a company cannot see its drivers' identity documents.
+- An expired approved document stops the driver going online and receiving offers. A warning shows 30 days before.
+- A change of name, plate or vehicle class sends the driver back for review.
+- Drivers registered through a partner's signed API are vouched for by the partner; choosing a partner at sign-up does not skip the check.
+- A person looks at each file. Nothing is checked against NIMC, FRSC or CAC, and there is no face matching or virus scan.
+
+## 17. Company staff roles
+
+| Role | Can change |
+|---|---|
+| Owner | Everything, including staff and company details |
+| Manager | Vehicles, plans, campaigns, applications, notes, documents, support replies |
+| Finance | Record contract payments and bonus payments |
+| Viewer | Nothing |
+
+Everyone can view. Removing someone ends their access at once, and changes are logged with their phone number. The owner cannot be removed or transferred yet.
+
+## 18. Shared rides (implemented)
+
+**Problem:** "one chance" robbery, mistrust of strangers, high solo fares, and scrambling for cars at junctions.
+
+| Concern | What the app does |
+|---|---|
+| Unknown people in the car | Every passenger signs in with a phone number; names, ratings and ID-check status are shown; a rider can accept ID-checked passengers only |
+| Someone added off the app | The rider is told only listed passengers belong, and has a one-tap alert |
+| Fake driver or car | Reviewed driver, plate shown before boarding, a PIN per passenger |
+| Nobody knows where you are | A follow link shows car, plate, driver's first name and position until the trip ends |
+| Rushing and theft at bus stops | The seat is held and the pickup point named |
+| Fare | 55% of the solo fare per seat, two seats never above 90%; fixed even if nobody else joins |
+| Isolation | Car chat with quick phrases; a "prefers quiet" note |
+| A passenger you do not want again | "Don't match me again", and a co-passenger trip report |
+
+**Matching:** a car already going that way comes first, else a free driver who opted in. A join is refused if the pickup is over 8 km of driving away, the new rider would travel more than 1.5 times their direct distance plus 1 km, or anyone aboard would arrive later by more than a quarter of their remaining distance (between 2 and 6 km).
+
+**Privacy:** passengers never see each other's surname, phone, pickup or destination. Chat is visible from the moment you join.
+
+**Not solved:** the app cannot see who is physically in the car; ID checks are manual; no gender preference (it cannot be verified honestly yet); distances are straight-line estimates; bonus campaigns count a shared journey once; the 55% price is a placeholder; shared-taxi rules in each state need legal advice before launch.
+
+**Documents are enforced** for going online and for company actions, including accounts approved before the rule. Demo bots and drivers registered through a partner's signed API are exempt.
+
+## 19. Operations desk (implemented, at /admin)
+
+| Screen | What it does |
+|---|---|
+| Queue | SOS, document and account review, trip reports, support |
+| Live | Every online vehicle on the map, counts for today, trips under way with problems first, call driver or rider, cancel a trip that has not started (no fee) |
+| Pricing | Fare table per vehicle class, platform fees (never above 10%), shared seat share, late cancellation fee |
+| Partners | Each partner's drivers, trips and earnings; change shares; suspend or resume |
+| Audit log | Sign-ins (also failed ones), reviews, decisions, price and partner changes, company staff actions; searchable |
+
+- A trip is flagged when no driver is found after 1 minute, pickup takes over 20 minutes, the wait at pickup passes 10 minutes, the trip runs far past its estimate, or the driver's app goes silent.
+- Price, fee and share changes apply to bookings made afterwards. A booked trip keeps the fees agreed at booking.
+- Price and partner changes and trip cancellations need a written reason.
+- Surge pricing controls are not included: there is no surge in the product yet.
+
+## 20. Junction-managed fleets (implemented)
+
+A company asks for one of two services from its account; operations accepts it and sets the terms.
+
+| Service | What we do | What the company keeps doing | Money |
+|---|---|---|---|
+| Full management | Take over cars, recruit and manage drivers, arrange insurance and maintenance, run daily operation | Watches: cars, drivers, statement | Fee as % of money collected from drivers. Costs borne by Junction or by the owner, per agreement |
+| Recruitment only | Screen applicants and recommend | Decides, assigns cars, manages drivers | Fixed fee per driver placed |
+
+Under full management the owner cannot change plans, applications, managed cars or their driver contracts. Every step by our team, insurers and workshops is in the audit log.
+
+### Who does what
+
+| Party | Screen | Responsibilities |
+|---|---|---|
+| Car owner | /company, "Managed by Junction" | Ask for the service, hand over cars and papers, read the statement |
+| Fleet team | /admin, Fleet | Accept agreements, hand over, assign partners, recruit, record driver payments, request cover, file claims, send cars to the workshop, approve prices, confirm work, pay bills and owners |
+| Insurer | /service | Issue or decline cover, assess claims, approve or reject, mark settled |
+| Workshop | /service | Quote or decline, start, finish with odometer reading |
+| Driver | /driver, "My car" | Send odometer readings, report faults and accidents |
+
+### Workflows
+
+```mermaid
+flowchart LR
+  subgraph Car
+    H[Handover checks] --> A[Assign insurer and workshop] --> C[Ask for cover] --> P[Insurer issues policy] --> D[Driver approved and given the car]
+  end
+  subgraph Claim
+    I[Incident] --> F[We file claim] --> S[Insurer assesses] --> O[Approved or rejected] --> T[Settled]
+  end
+  subgraph Workshop
+    R[We request work] --> Q[Workshop quotes] --> V[We approve] --> W[In workshop] --> N[Done] --> K[We confirm]
+  end
+  D --> I
+  D --> R
+  O --> R
+```
+
+Rules enforced:
+- A driver cannot go online in a managed car without cover in force, or while it is in the workshop.
+- Drivers of managed cars are not asked to upload that car's papers or insurance.
+- Service is due every 5,000 km or 180 days. Renewal is flagged 30 days before cover ends.
+- Insurers and workshops see only their assigned cars, jobs and bills, and the driver's first name and phone while a job is open.
+
+### What we owe
+| To | When the amount is created | Due |
+|---|---|---|
+| Insurer | Premium, when it issues the policy | 14 days |
+| Workshop | Quoted price, when we confirm the work. With an approved claim, only the part the insurer does not cover (we assume the insurer pays the workshop directly) | 14 days |
+| Car owner | Collections, less our fee, less their costs, less what we paid, plus what they paid us | Recorded by operations; below zero means the owner owes us |
+
+Operations also records what an owner pays us (placement fees, or costs above collections), with a reference. It cannot exceed what is owed. An ended agreement stays on the Fleet tab until its balance is zero.
+
+These are records. No money is moved.
+
+### Not built
+Photos at handover, scheduled statements and invoices as files, VAT and withholding tax, pro-rata premium refunds, telematics for odometer and location, more than one user per insurer or workshop, a car owner asking to end the agreement on screen.
+
+### Needs a lawyer and a broker before real use
+- A written management agreement for each owner: liability for accidents, damage, theft and fines, and how to end it.
+- Insurance must come from an insurer licensed by NAICOM, cover ride-hailing and delivery use, and name the owner. Junction is not the insurer.
+- Drive-to-own and rental terms: hire-purchase and consumer protection rules.
+- Whether drivers we recruit and manage count as our workers.
+- Holding owners' money: how it is kept, reported and taxed.

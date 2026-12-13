@@ -1,0 +1,131 @@
+// Routes for companies, admin, work plans, support, safety, live cars and the assistant.
+// Returns undefined when the path is not one of these.
+import { AppError } from './domain.js';
+
+export async function fleetRoutes({ req, path, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, checkAdminKey }) {
+  const route = `${req.method} ${path}`;
+  const match = (method, pattern) => req.method === method && path.match(pattern);
+  let m;
+
+  if (route === 'POST /v1/companies') {
+    const company = fleet.registerCompany(body);
+    return { token: tokenFor('company', company.id), company };
+  }
+  if (route === 'POST /v1/admin/session') {
+    checkAdminKey(body.key);
+    return { token: tokenFor('admin', 'ops') };
+  }
+
+  if (path.startsWith('/v1/admin/')) {
+    session(req, 'admin');
+    if (route === 'GET /v1/admin/overview') {
+      return {
+        ...fleet.reviewQueue(), incidents: fleet.incidentsFor(),
+        tickets: [...fleet.tickets.values()], audit: fleet.audit.slice(-20), disputes: trips.disputeQueue(),
+        documents: documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown'),
+      };
+    }
+    if ((m = match('POST', /^\/v1\/admin\/disputes\/([\w-]+)$/))) return trips.resolveDispute(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/documents\/([\w-]+)$/))) {
+      const doc = documents.review(m[1], body.approve === true, body.reason);
+      fleet.audit.push({ action: doc.status.toLowerCase(), kind: 'document', id: doc.id, reason: doc.reason, at: platform.now() });
+      return { ok: true };
+    }
+    if (route === 'POST /v1/admin/review') {
+      // Nobody is approved until their required documents are.
+      const vouched = body.kind === 'driver' && platform.drivers.get(body.id)?.viaPartnerApi;
+      const missing = body.approve === true && requireDocuments && !vouched && ['driver', 'company'].includes(body.kind) ? documents.missing(body.kind, body.id) : [];
+      if (missing.length) throw new AppError(409, 'documents', `Approve these documents first: ${missing.join(', ')}`);
+      fleet.review(body.kind, body.id, body.approve === true, body.reason);
+      return { ok: true };
+    }
+    if ((m = match('POST', /^\/v1\/admin\/incidents\/([\w-]+)$/))) {
+      const incident = fleet.updateIncident(m[1], body.status);
+      fleet.audit.push({ action: String(body.status).toLowerCase(), kind: 'alert', id: m[1], reason: '', at: platform.now() });
+      return incident;
+    }
+    if (route === 'GET /v1/admin/live') return ops.live();
+    if ((m = match('POST', /^\/v1\/admin\/trips\/([\w-]+)\/cancel$/))) return ops.cancelTrip(m[1], body);
+    if (route === 'GET /v1/admin/audit') return ops.audit();
+    if (route === 'GET /v1/admin/pricing') return ops.pricing();
+    if (route === 'POST /v1/admin/pricing') return ops.setPricing(body);
+    if (route === 'GET /v1/admin/partners') return ops.partners();
+    if (route === 'POST /v1/admin/partners') return ops.addPartner(body);
+    if ((m = match('POST', /^\/v1\/admin\/partners\/([\w-]+)\/keys$/))) return ops.issueKeys(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/partners\/([\w-]+)\/connection$/))) return ops.setConnection(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/partners\/([\w-]+)$/))) return ops.setPartner(m[1], body);
+  }
+
+  if (path.startsWith('/v1/company/')) {
+    const { id } = session(req, 'company');
+    if (route === 'GET /v1/company/dashboard') return { ...fleet.dashboard(id), ...campaigns.forCompany(id), disputes: trips.disputesForCompany(id), you: session(req, 'company').staffRole };
+    if (route === 'POST /v1/company/campaigns') return campaigns.create(id, body);
+    if ((m = match('POST', /^\/v1\/company\/campaigns\/([\w-]+)\/stop$/))) return campaigns.stop(id, m[1]);
+    if ((m = match('POST', /^\/v1\/company\/awards\/([\w-]+)\/pay$/))) return campaigns.pay(id, m[1], body.ref);
+    if (route === 'POST /v1/company/vehicles') return fleet.addVehicle(id, body);
+    if (route === 'POST /v1/company/plans') return fleet.addPlan(id, body);
+    if (route === 'POST /v1/company/notes') { fleet.addNote(id, body.driverId, body.text); return { ok: true }; }
+    if ((m = match('POST', /^\/v1\/company\/applications\/([\w-]+)$/))) return fleet.decide(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/payments$/))) return fleet.recordPayment(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1]);
+  }
+
+  if (route === 'GET /v1/plans') {
+    session(req, 'driver');
+    return fleet.openPlans();
+  }
+  if ((m = match('POST', /^\/v1\/plans\/([\w-]+)\/apply$/))) {
+    const { id } = session(req, 'driver');
+    return fleet.apply(id, m[1], body.acceptTerms);
+  }
+  if (route === 'GET /v1/drivers/me/work') {
+    const { id } = session(req, 'driver');
+    return {
+      contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => fleet.statement(c)),
+      applications: [...fleet.applications.values()].filter((a) => a.driverId === id),
+    };
+  }
+
+  if (route === 'GET /v1/drivers/me/campaigns') return campaigns.forDriver(session(req, 'driver').id);
+
+  // Available cars from every operator. Positions are blurred to about 100 m, no identities.
+  if (route === 'GET /v1/cars') {
+    session(req, 'rider');
+    return platform.availableCars();
+  }
+
+  if (route === 'POST /v1/sos') {
+    const who = session(req, 'rider', 'driver');
+    return platform.alert(who.role, who.id, body.location);
+  }
+  if (route === 'GET /v1/tickets') return fleet.myTickets(session(req, 'rider', 'driver').id);
+  if (route === 'POST /v1/tickets') {
+    const who = session(req, 'rider', 'driver');
+    return fleet.openTicket(who.role, who.id, body);
+  }
+  if ((m = match('POST', /^\/v1\/tickets\/([\w-]+)$/))) {
+    const who = session(req, 'rider', 'driver', 'company', 'admin');
+    if (who.role === 'company' && !['owner', 'manager'].includes(who.staffRole)) throw new AppError(403, 'forbidden', `Your role (${who.staffRole}) cannot do this`);
+    return fleet.replyTicket(who.role, who.id, m[1], body);
+  }
+
+  if (route === 'POST /v1/assistant') {
+    const who = session(req, 'rider', 'driver', 'company');
+    // Only non-identifying facts are sent to the model.
+    const facts = { role: who.role };
+    if (who.role === 'driver') {
+      const d = platform.driver(who.id);
+      const contract = fleet.activeContract(who.id);
+      facts.verified = d.verified;
+      if (contract) {
+        const s = fleet.statement(contract);
+        facts.plan = { type: s.terms.type, arrearsNaira: s.arrearsKobo / 100, toOwnNaira: s.toOwnKobo === null ? null : s.toOwnKobo / 100 };
+      }
+    }
+    if (who.role === 'company') facts.verificationStatus = fleet.company(who.id).status;
+    return assistant(who.id, body.question, facts);
+  }
+
+  if (path.startsWith('/v1/admin/') || path.startsWith('/v1/company/')) throw new AppError(404, 'not_found', 'Not found');
+  return undefined;
+}

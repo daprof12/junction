@@ -1,0 +1,314 @@
+import { $, api, button, card, el, h2, naira, p, render, row } from '/common.js';
+import { signInCard } from '/account.js';
+import { companyDetails, documentsCard, teamCard } from '/profile.js';
+import { assistantPanel, choices, field, needChecks, needsText, planTerms, ticketCard } from '/widgets.js';
+
+let token = localStorage.getItem('company');
+let signup = null;
+let tab = 'Overview';
+// Set from the signed-in staff role on every load. The server enforces the same rules.
+const can = { edit: false, pay: false, owner: false };
+const TABS = ['Overview', 'Managed by Junction', 'Vehicles', 'Plans', 'Campaigns', 'Applications', 'Drivers', 'Safety and support', 'Settings'];
+const kobo = (input) => (input.value ? Math.round(Number(input.value) * 100) : 0);
+const post = (path, body) => api(path, { method: 'POST', token, body }).then(load);
+const amount = () => el('input', { type: 'number', min: 0, inputMode: 'numeric' });
+
+function signOut() {
+  localStorage.removeItem('company');
+  location.reload();
+}
+
+function askSignIn() {
+  $('extra').replaceChildren();
+  $('view').replaceChildren(p('Put your parked cars to work. Sign in or register with your business phone number.'),
+    signInCard('company', (res) => {
+      if (res.registered) {
+        localStorage.setItem('company', res.token);
+        return location.reload();
+      }
+      signup = res.token;
+      register();
+    }));
+}
+
+function register() {
+  render('register', () => {
+    const name = el('input');
+    const type = choices([['dealer', 'Car dealer or car lot'], ['fleet', 'Fleet owner'], ['operator', 'Taxi operator']]);
+    const regNo = el('input');
+    const contact = el('input', { autocomplete: 'name' });
+    return [card(
+      p('Put your parked cars to work. Register once, add vehicles, publish your terms, and manage drivers without building an app.'),
+      ...field('name', 'Company name', name), ...field('type', 'Type of business', type),
+      ...field('regNo', 'CAC registration number', regNo), ...field('contact', 'Contact person', contact),
+      button('Register company', async () => {
+        const res = await api('/v1/auth/register-company', {
+          method: 'POST', token: signup, body: { name: name.value, type: type.value, regNo: regNo.value, contactName: contact.value },
+        });
+        localStorage.setItem('company', res.token);
+        location.reload();
+      }, 'primary'),
+    )];
+  });
+}
+
+function overview(d) {
+  const owed = d.drivers.reduce((sum, x) => sum + x.contract.arrearsKobo, 0);
+  return [card(
+    row('Vehicles', String(d.vehicles.filter((v) => v.status !== 'RETIRED').length)),
+    row('Vehicles parked (available)', String(d.vehicles.filter((v) => v.status === 'AVAILABLE').length)),
+    row('Drivers on contract', String(d.drivers.filter((x) => x.contract.status === 'ACTIVE').length)),
+    row('Online now', String(d.drivers.filter((x) => x.online).length)),
+    row('Trips completed', String(d.drivers.reduce((sum, x) => sum + x.trips, 0))),
+    row('Applications waiting', String(d.applications.length)),
+    row('Money owed to you', naira(owed)),
+    row('Open alerts', String(d.incidents.filter((i) => i.status === 'OPEN').length)),
+  )];
+}
+
+function vehicles(d) {
+  const plate = el('input', { maxLength: 12 });
+  const model = el('input', { maxLength: 40 });
+  const cls = choices([['economy', 'Economy car'], ['comfort', 'Comfort car'], ['keke', 'Keke'], ['bike', 'Motorbike'], ['van', 'Van']]);
+  const range = amount();
+  const extras = needChecks([], ['ev']);
+  return [can.edit && card(h2('Add a vehicle'),
+    ...field('plate', 'Plate number', plate), ...field('model', 'Make and model', model), ...field('class', 'Class', cls),
+    ...field('range', 'Electric range in km (empty if not electric)', range), ...extras.nodes,
+    button('Add vehicle', () => post('/v1/company/vehicles', {
+      plate: plate.value, model: model.value, vehicleClass: cls.value, ev: !!range.value, rangeKm: Number(range.value), features: extras.values(),
+    }), 'primary'),
+  ), ...d.vehicles.filter((v) => v.status !== 'RETIRED').map((v) => {
+    const rename = el('input', { value: v.model, maxLength: 40 });
+    rename.setAttribute('aria-label', `Make and model of ${v.plate}`);
+    const has = needChecks(v.features, ['ev']);
+    return card(row(`${v.plate} · ${v.model}`, v.status.replaceAll('_', ' ').toLowerCase()),
+      v.features.length ? p(needsText(v.features), 'muted') : null,
+      can.edit && el('details', {}, el('summary', { textContent: 'Edit' }), rename, ...has.nodes,
+        button('Save', () => post(`/v1/company/vehicles/${v.id}/update`, { model: rename.value, features: has.values() })),
+        v.status === 'AVAILABLE' ? button('Remove from fleet', async () => {
+          if (window.confirm(`Remove ${v.plate}? Past records are kept.`)) await post(`/v1/company/vehicles/${v.id}/retire`);
+        }, 'danger') : null));
+  })];
+}
+
+function plans(d) {
+  const type = choices([['drive_to_own', 'Drive to own'], ['rent_to_drive', 'Rent to drive'], ['commission', 'Commission'], ['salary', 'Salary'], ['other', 'Other offer']]);
+  const title = el('input', { maxLength: 80 });
+  const description = el('input', { maxLength: 500 });
+  const total = amount();
+  const deposit = amount();
+  const each = amount();
+  const period = choices([['week', 'Week'], ['day', 'Day']]);
+  const commission = el('input', { type: 'number', min: 0, max: 40 });
+  return [can.edit && card(h2('Publish a work plan'),
+    p('Drivers see these terms exactly and accept them when they apply.', 'muted'),
+    ...field('type', 'Plan type', type), ...field('title', 'Title', title), ...field('desc', 'Terms in plain words', description),
+    ...field('total', 'Total price in naira (drive to own)', total), ...field('deposit', 'Deposit in naira (optional)', deposit),
+    ...field('each', 'Amount per period in naira (own, rent, salary)', each), ...field('period', 'Period', period),
+    ...field('commission', 'Your share of each fare in % (commission plan)', commission),
+    button('Publish plan', () => post('/v1/company/plans', {
+      type: type.value, title: title.value, description: description.value, totalKobo: kobo(total) || undefined,
+      depositKobo: kobo(deposit), periodKobo: kobo(each) || undefined, period: period.value,
+      commissionBps: Math.round(Number(commission.value) * 100),
+    }), 'primary'),
+  ), ...d.plans.map((plan) => card(h2(plan.title), p(plan.open ? 'Open to applications' : 'Closed', 'muted'), p(plan.description), ...planTerms(plan),
+    plan.open && can.edit ? button('Close to new applications', () => post(`/v1/company/plans/${plan.id}/close`), 'danger') : null))];
+}
+
+// Starting points only; every field can be changed. Amounts are examples in naira.
+const TEMPLATES = {
+  quest: { label: 'Trip quest', name: 'Complete 20 trips', rewardType: 'target', target: 20, reward: 10000, repeat: 'weekly' },
+  fuel: { label: 'Fuel support', name: 'Fuel support', rewardType: 'target', target: 10, reward: 5000, repeat: 'daily', vehicle: 'non_ev' },
+  charge: { label: 'EV charging bonus', name: 'Charging bonus', rewardType: 'target', target: 10, reward: 4000, repeat: 'daily', vehicle: 'ev' },
+  weekend: { label: 'Weekend bonus', name: 'Weekend bonus', rewardType: 'per_trip', reward: 300, days: [0, 6] },
+  peak: { label: 'Peak hour bonus', name: 'Morning peak', rewardType: 'per_trip', reward: 250, days: [1, 2, 3, 4, 5], from: 6, to: 10 },
+  custom: { label: 'Custom', name: '', rewardType: 'target', target: 5, reward: 1000 },
+};
+const WEEK = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function campaigns(d) {
+  const template = choices(Object.entries(TEMPLATES).map(([id, t]) => [id, t.label]));
+  const name = el('input', { maxLength: 80 });
+  const rewardType = choices([['target', 'Once a trip target is reached'], ['per_trip', 'On every qualifying trip']]);
+  const num = (value = '') => el('input', { type: 'number', min: 0, value });
+  const target = num(); const reward = num(); const budget = num();
+  const start = el('input', { type: 'date' }); const end = el('input', { type: 'date' });
+  const from = num(0); const to = num(24); const minKm = num(1); const cap = num(2);
+  const vehicle = choices([['any', 'Any vehicle'], ['ev', 'Electric only'], ['non_ev', 'Fuel vehicles only']]);
+  const orderType = choices([['any', 'Rides and deliveries'], ['ride', 'Rides only'], ['delivery', 'Deliveries only']]);
+  const repeat = choices([['once', 'Once in the whole period'], ['daily', 'Every day'], ['weekly', 'Every week']]);
+  const days = WEEK.map((label) => { const box = el('input', { type: 'checkbox' }); return { box, node: el('label', { className: 'check' }, box, ` ${label}`) }; });
+  const fill = () => {
+    const t = TEMPLATES[template.value];
+    name.value = t.name; rewardType.value = t.rewardType; target.value = t.target ?? ''; reward.value = t.reward;
+    budget.value = t.reward * 20; repeat.value = t.repeat ?? 'once'; vehicle.value = t.vehicle ?? 'any';
+    from.value = t.from ?? 0; to.value = t.to ?? 24;
+    days.forEach((x, i) => (x.box.checked = !!t.days?.includes(i)));
+  };
+  template.onchange = fill;
+  const today = new Date().toISOString().slice(0, 10);
+  start.value = today;
+  end.value = new Date(Date.now() + 30 * 86_400_000).toISOString().slice(0, 10);
+  fill();
+  const whole = (input) => Math.round(Number(input.value));
+  return [can.edit && card(h2('New campaign'), p('For your contracted drivers. Terms cannot be edited after publishing; you can stop a campaign and earned rewards stay owed.', 'muted'),
+    ...field('template', 'Start from', template), ...field('cname', 'Name shown to drivers', name), ...field('rtype', 'Reward is paid', rewardType),
+    ...field('target', 'Trip target (for target rewards)', target), ...field('reward', 'Reward in naira', reward),
+    ...field('budget', 'Total budget in naira', budget), ...field('repeat', 'Repeats', repeat),
+    ...field('start', 'Starts', start), ...field('end', 'Ends', end),
+    el('p', { textContent: 'Days (none ticked means every day)', className: 'muted' }), ...days.map((x) => x.node),
+    ...field('from', 'From hour (0 to 23, Lagos time)', from), ...field('to', 'To hour (1 to 24)', to),
+    ...field('vehicle', 'Vehicles', vehicle), ...field('otype', 'Jobs', orderType),
+    ...field('minkm', 'Minimum trip distance in km', minKm), ...field('cap', 'Trips counted per rider', cap),
+    button('Publish campaign', () => post('/v1/company/campaigns', {
+      name: name.value, rewardType: rewardType.value, targetTrips: whole(target), rewardKobo: kobo(reward), budgetKobo: kobo(budget),
+      startDate: start.value, endDate: end.value, days: days.flatMap((x, i) => (x.box.checked ? [i] : [])),
+      fromHour: whole(from), toHour: whole(to), vehicle: vehicle.value, orderType: orderType.value, repeat: repeat.value,
+      minKm: whole(minKm), perRiderCap: whole(cap),
+    }), 'primary'),
+  ), ...d.campaigns.map((c) => card(h2(c.name), p(c.status.toLowerCase(), 'muted'),
+    row('Reward', naira(c.rewardKobo) + (c.rewardType === 'target' ? ` for ${c.targetTrips} trips` : ' per trip')),
+    row('Spent of budget', `${naira(c.spentKobo)} of ${naira(c.budgetKobo)}`),
+    c.status === 'ACTIVE' && can.edit ? button('Stop campaign', () => post(`/v1/company/campaigns/${c.id}/stop`), 'danger') : null)),
+  ...d.awards.filter((a) => !a.paidAt).map((a) => {
+    if (!can.pay) return card(row(`${a.driverName} · ${a.campaignName}`, naira(a.amountKobo)), p('Not yet paid', 'muted'));
+    const ref = el('input', { maxLength: 40, placeholder: 'Payment reference' });
+    ref.setAttribute('aria-label', `Payment reference for ${a.driverName}`);
+    return card(row(`${a.driverName} · ${a.campaignName}`, naira(a.amountKobo)), ref,
+      button('Mark as paid', () => post(`/v1/company/awards/${a.id}/pay`, { ref: ref.value })));
+  })];
+}
+
+function applications(d) {
+  const free = d.vehicles.filter((v) => v.status === 'AVAILABLE');
+  if (!d.applications.length) return [card(p('No applications waiting.', 'muted'))];
+  return d.applications.map((a) => {
+    const vehicle = choices(free.map((v) => [v.id, `${v.plate} · ${v.model}`]));
+    vehicle.setAttribute('aria-label', 'Vehicle to assign');
+    const decide = (approve) => post(`/v1/company/applications/${a.id}`, { approve, vehicleId: vehicle.value });
+    return card(h2(a.driver.name), p(`Applied for “${a.terms.title}”`),
+      p(a.driver.verified ? 'Identity reviewed by Junction' : 'Waiting for Junction’s identity review', a.driver.verified ? 'muted' : 'warn'),
+      a.screening ? p(`Junction screening: ${a.screening.verdict.replaceAll('_', ' ')}. ${a.screening.note}`, a.screening.verdict === 'recommended' ? 'muted' : 'warn') : null,
+      !can.edit ? null : free.length ? vehicle : p('Add a free vehicle first.', 'warn'),
+      can.edit && a.driver.verified && free.length ? button('Approve and assign vehicle', () => decide(true), 'primary') : null,
+      can.edit ? button('Decline', () => decide(false)) : null);
+  });
+}
+
+function drivers(d) {
+  if (!d.drivers.length) return [card(p('No drivers yet. Publish a plan and approve an application.', 'muted'))];
+  return d.drivers.map((x) => {
+    const c = x.contract;
+    const pay = amount();
+    const ref = el('input', { maxLength: 40 });
+    const note = el('input', { maxLength: 500 });
+    pay.setAttribute('aria-label', `Amount for ${x.name}`);
+    ref.setAttribute('aria-label', `Payment reference for ${x.name}`);
+    note.setAttribute('aria-label', `Note about ${x.name}`);
+    pay.placeholder = 'Amount in naira';
+    ref.placeholder = 'Payment reference';
+    note.placeholder = 'Add a private note';
+    return card(h2(`${x.name} · ${c.plate}`),
+      p(`${c.status.toLowerCase()} · ${x.onTrip ? 'on a trip' : x.online ? 'online' : 'offline'} · ${x.trips} trips`, 'muted'),
+      ...planTerms(c.terms),
+      row('Charged so far', naira(c.chargedKobo)), row(c.terms.type === 'salary' ? 'Salary paid' : 'Received', naira(c.paidKobo)),
+      row('Owed to you', naira(c.arrearsKobo)),
+      c.toOwnKobo !== null ? row('Left before driver owns the car', naira(c.toOwnKobo)) : null,
+      ...c.payments.map((y) => row(`${new Date(y.at).toLocaleDateString('en-NG')} · ${y.ref}`, naira(y.amountKobo))),
+      ...(can.pay && c.status !== 'COMPLETED' ? [pay, ref] : []),
+      can.pay && c.status !== 'COMPLETED' ? button('Record payment', () => post(`/v1/company/contracts/${c.contractId}/payments`, { amountKobo: kobo(pay), ref: ref.value })) : null,
+      ...x.notes.map((n) => p(`Note: ${n.text}`, 'muted')),
+      ...(can.edit ? [note, button('Save note', () => post('/v1/company/notes', { driverId: x.driverId, text: note.value }))] : []),
+      c.status === 'ACTIVE' && can.edit ? button('End contract and take back vehicle', async () => {
+        if (window.confirm(`End ${x.name}'s contract? They will go offline and the car becomes available.`)) await post(`/v1/company/contracts/${c.contractId}/end`);
+      }, 'danger') : null);
+  });
+}
+
+function safety(d) {
+  return [
+    ...(d.incidents.length ? d.incidents.map((i) => card(h2('SOS alert'),
+      p(`${i.driverName} · raised by ${i.raisedBy} · ${new Date(i.at).toLocaleString('en-NG')} · ${i.status.toLowerCase()}`, i.status === 'OPEN' ? 'warn' : 'muted'))) : [card(p('No alerts from your drivers.', 'muted'))]),
+    ...d.tickets.map((t) => ticketCard(t, () => token, load, can.edit, can.edit)),
+    ...d.disputes.map((x) => card(h2('Trip report'), p(`${x.driverName} · ${x.reason.replaceAll('_', ' ')} · from the ${x.raisedBy}`),
+      p(`${x.status.toLowerCase()} · ${new Date(x.at).toLocaleString('en-NG')} · Junction decides these.`, 'muted'))),
+  ];
+}
+
+// Built once, so polling never clears a chosen file or a half-typed name.
+let settingsNode = null;
+function settings(d) {
+  settingsNode ??= el('div', {}, companyDetails(token, d.company, can.owner), documentsCard(token, can.edit), teamCard(token));
+  return [settingsNode];
+}
+
+let managedData = null;
+function managed() {
+  const { agreement, statement, cars } = managedData;
+  const current = agreement && ['REQUESTED', 'ACTIVE'].includes(agreement.status);
+  const service = choices([['full', 'Manage my cars, drivers and daily operation'], ['recruitment', 'Only find and screen drivers for me']]);
+  const note = el('input', { maxLength: 500 });
+  const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' });
+  const money = () => (agreement.service === 'full'
+    ? [row('Our fee', `${agreement.feeBps / 100}% of money collected`), row('Insurance and repairs paid by', agreement.costsBy === 'owner' ? 'You' : 'Junction'),
+      row('Collected from drivers', naira(statement.collectedKobo)), row('Our fee so far', naira(statement.feeKobo)), row('Costs charged to you', naira(statement.costsKobo)),
+      row('Already paid to you', naira(statement.paidKobo)), row(statement.owedToOwnerKobo < 0 ? 'You owe Junction' : 'Junction owes you', naira(Math.abs(statement.owedToOwnerKobo))),
+      row('You have paid Junction', naira(statement.receivedKobo)),
+      ...statement.payments.map((x) => row(`Paid to you ${day(x.at)} · ${x.ref}`, naira(x.amountKobo))),
+      ...statement.receipts.map((x) => row(`You paid ${day(x.at)} · ${x.ref}`, naira(x.amountKobo)))]
+    : [row('Fee per driver placed', naira(agreement.placementFeeKobo)), row('Drivers placed', String(statement.driversPlaced)), row('You have paid Junction', naira(statement.receivedKobo)), row('You owe Junction', naira(statement.owedToJunctionKobo)),
+      ...statement.receipts.map((x) => row(`You paid ${day(x.at)} · ${x.ref}`, naira(x.amountKobo)))]);
+  return [
+    !current && card(h2('Let our team run your fleet'),
+      p('Full management: hand us your cars. We recruit drivers on drive-to-own or rent-to-drive, manage them, and arrange insurance and maintenance with our partners. Fees and who bears costs are agreed before we start.'),
+      agreement?.status === 'DECLINED' ? p(`Your last request was declined: ${agreement.reason}`, 'warn') : null,
+      ...(can.owner ? [...field('service', 'What you need', service), ...field('mnote', 'Anything we should know', note),
+        button('Ask for this service', () => post('/v1/company/managed', { service: service.value, note: note.value }), 'primary')]
+        : [p('Only the owner can ask for this.', 'muted')])),
+    agreement?.status === 'REQUESTED' && card(p('Your request is with our team. We will confirm the terms.', 'warn')),
+    agreement?.status === 'ACTIVE' && card(h2(agreement.service === 'full' ? 'We manage your fleet' : 'We recruit drivers for you'), ...money()),
+    agreement?.status === 'ENDED' && statement && card(h2('Your ended agreement'), ...money()),
+    ...cars.map((c) => card(h2(`${c.plate} · ${c.model}`),
+      row('Driver', c.driver ?? 'being recruited'), row('Insurance', c.insured ? `until ${day(c.insuredUntil)}` : 'being arranged'),
+      row('Odometer', `${c.odometerKm.toLocaleString('en-NG')} km`), row('Workshop', c.jobStatus ? c.jobStatus.toLowerCase().replaceAll('_', ' ') : 'no open job'),
+      c.serviceOverdue ? p('Service due', 'warn') : null)),
+  ];
+}
+
+const PAGES = { 'Managed by Junction': managed, Settings: settings, Overview: overview, Vehicles: vehicles, Plans: plans, Campaigns: campaigns, Applications: applications, Drivers: drivers, 'Safety and support': safety };
+
+async function load() {
+  const d = await api('/v1/company/dashboard', { token });
+  if (tab === 'Managed by Junction') managedData = await api('/v1/company/managed', { token });
+  Object.assign(can, { owner: d.you === 'owner', edit: ['owner', 'manager'].includes(d.you), pay: ['owner', 'finance'].includes(d.you) });
+  render(d.company.status !== 'VERIFIED' ? `wait:${d.company.status}` : tab === 'Settings' ? 'settings' : `${tab}:${JSON.stringify(d)}:${tab === 'Managed by Junction' ? JSON.stringify(managedData) : ''}`, () => {
+    const nav = el('nav', { className: 'tabs' }, ...TABS.map((name) => {
+      const b = el('button', { type: 'button', textContent: name, onclick: () => { tab = name; load(); } });
+      b.setAttribute('aria-pressed', String(name === tab));
+      if (name === 'Settings') b.onclick = () => { settingsNode = null; tab = name; load(); };
+      return b;
+    }));
+    const c = d.company;
+    if (c.status !== 'VERIFIED') {
+      return [card(h2(c.name), p(c.status === 'PENDING' ? 'Upload your documents below. You can add vehicles once we have verified you.' : `Not approved: ${c.reason}`, 'warn')), settings(d)[0], button('Sign out', signOut)];
+    }
+    return [card(h2(c.name), p('Verified company', 'muted')), nav, ...PAGES[tab](d).filter(Boolean), button('Sign out', signOut)];
+  });
+}
+
+async function poll() {
+  // Do not redraw while someone is filling in a form.
+  const typing = document.activeElement?.matches('input, select');
+  if (token && !typing) {
+    try { await load(); } catch (e) {
+      if (e.status === 401 || e.status === 404) { token = null; localStorage.removeItem('company'); askSignIn(); }
+      else $('error').textContent = e.message;
+    }
+  }
+  setTimeout(poll, 4000);
+}
+
+if (token) $('extra').replaceChildren(assistantPanel(() => token));
+else askSignIn();
+poll();

@@ -1,0 +1,115 @@
+// An insurer's or workshop's own desk: only the cars and work assigned to them.
+import { $, api, button, card, el, h2, naira, p, render, row } from '/common.js';
+import { field } from '/widgets.js';
+
+let token = sessionStorage.getItem('service');
+
+const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' });
+const words = (s) => String(s).toLowerCase().replaceAll('_', ' ');
+const input = (placeholder, props = {}) => {
+  const node = el('input', { placeholder, maxLength: 500, ...props });
+  node.setAttribute('aria-label', placeholder);
+  return node;
+};
+const kobo = (node) => Math.round(Number(node.value) * 100);
+const post = async (path, body) => {
+  await api(`/v1/service/${path}`, { method: 'POST', token, body });
+  await load();
+};
+
+function signOut() {
+  sessionStorage.removeItem('service');
+  location.reload();
+}
+
+function signIn() {
+  render('signin', () => {
+    const name = el('input', { autocomplete: 'organization' });
+    const key = el('input', { type: 'password', autocomplete: 'off' });
+    return [card(p('Junction operations gives you a portal key when your company is added.', 'muted'),
+      ...field('sname', 'Company name', name), ...field('skey', 'Portal key', key),
+      button('Sign in', async () => {
+        token = (await api('/v1/service/session', { method: 'POST', body: { name: name.value, key: key.value.trim() } })).token;
+        sessionStorage.setItem('service', token);
+        await load();
+      }, 'primary'))];
+  });
+}
+
+const head = (x) => `${x.car.plate} · ${x.car.model}`;
+
+function policy(x) {
+  const number = input(`Policy number for ${x.car.plate}`, { maxLength: 40 });
+  const premium = input(`Premium for ${x.car.plate}, naira`, { type: 'number', min: 0 });
+  const months = input(`Months of cover for ${x.car.plate}`, { type: 'number', min: 1, max: 12, value: 12 });
+  const reason = input(`Reason for declining ${x.car.plate}`);
+  return card(h2(head(x)), p(`${words(x.cover)} cover · ${words(x.status)}`, x.status === 'REQUESTED' ? 'warn' : 'muted'),
+    x.status === 'ACTIVE' ? row(x.policyNo, `${day(x.startsAt)} to ${day(x.endsAt)} · ${naira(x.premiumKobo)}`) : null,
+    ...(x.status === 'REQUESTED' ? [number, premium, months,
+      button('Issue policy', () => post(`policies/${x.id}`, { accept: true, policyNo: number.value, premiumKobo: kobo(premium), months: Number(months.value) }), 'primary'),
+      reason, button('Decline', () => post(`policies/${x.id}`, { accept: false, note: reason.value }), 'danger')] : []));
+}
+
+function claim(x) {
+  const approved = input(`Approved amount for ${x.car.plate}, naira`, { type: 'number', min: 0 });
+  const excess = input(`Excess for ${x.car.plate}, naira`, { type: 'number', min: 0 });
+  const note = input(x.status === 'APPROVED' ? `Payment reference for ${x.car.plate}` : `Note or reason for ${x.car.plate}`);
+  const act = (step) => post(`claims/${x.id}`, { step, note: note.value, approvedKobo: kobo(approved), excessKobo: kobo(excess) });
+  const open = !['REJECTED', 'SETTLED'].includes(x.status);
+  const assessing = x.status === 'ASSESSING';
+  return card(h2(`Claim · ${head(x)}`), p(`${day(x.incidentAt)} · ${x.description}`),
+    p(`${words(x.status)}${x.approvedKobo ? ` · ${naira(x.approvedKobo)}, excess ${naira(x.excessKobo)}` : ''}`, open ? 'warn' : 'muted'),
+    assessing ? approved : null, assessing ? excess : null, open ? note : null,
+    x.status === 'SUBMITTED' ? button('Start assessment', () => act('assess'), 'primary') : null,
+    assessing ? button('Approve claim', () => act('approve'), 'primary') : null,
+    x.status === 'APPROVED' ? button('Mark settled', () => act('settle'), 'primary') : null,
+    x.status === 'SUBMITTED' || assessing ? button('Reject claim', () => act('reject'), 'danger') : null);
+}
+
+function job(x) {
+  const price = input(`Quote for ${x.car.plate}, naira`, { type: 'number', min: 0 });
+  const note = input(`Notes on ${x.car.plate}`);
+  const odo = input(`Odometer of ${x.car.plate}, km`, { type: 'number', min: 0 });
+  const act = (step) => post(`jobs/${x.id}`, { step, note: note.value, amountKobo: kobo(price), odometerKm: Number(odo.value) });
+  const quoting = ['REQUESTED', 'QUOTED'].includes(x.status);
+  return card(h2(`${words(x.kind)} · ${head(x)}`), p(x.description), p(words(x.status), 'warn'),
+    x.quoteKobo ? row('Your quote', naira(x.quoteKobo)) : null,
+    x.driver ? row('Driver', `${x.driver.name}${x.driver.phone ? ` · ${x.driver.phone}` : ''}`) : null,
+    ...(quoting ? [price, note, button('Send quote', () => act('quote'), 'primary'), button('Decline job', () => act('decline'), 'danger')] : []),
+    x.status === 'APPROVED' ? button('Car received, start work', () => act('start'), 'primary') : null,
+    ...(x.status === 'IN_WORKSHOP' ? [odo, note, button('Work finished', () => act('done'), 'primary')] : []),
+    x.status === 'DONE' ? p('Waiting for Junction to check the work.', 'muted') : null);
+}
+
+async function load() {
+  const d = await api('/v1/service/overview', { token });
+  const owed = d.bills.filter((b) => !b.paidAt).reduce((n, b) => n + b.amountKobo, 0);
+  const list = (items, build) => (items.length ? items.map(build) : [p('None yet.', 'muted')]);
+  render(JSON.stringify(d), () => [
+    card(h2(d.name), row('Cars assigned to you', String(d.cars.length)), row('Junction owes you', naira(owed))),
+    ...(d.kind === 'insurer'
+      ? [h2('Cover requests and policies'), ...list(d.policies, policy), h2('Claims'), ...list(d.claims, claim)]
+      : [h2('Jobs'), ...list(d.jobs, job)]),
+    h2('Your cars'),
+    ...list(d.cars, (c) => card(row(`${c.plate} · ${c.model}`, c.owner),
+      c.service ? p(`Next service at ${c.service.dueKm.toLocaleString('en-NG')} km or ${day(c.service.dueAt)}${c.service.overdue ? ' · DUE' : ''}`, c.service.overdue ? 'warn' : 'muted') : null)),
+    h2('Bills'),
+    ...list(d.bills, (b) => card(row(`${b.plate} · ${b.what}`, naira(b.amountKobo)),
+      p(b.paidAt ? `Paid ${day(b.paidAt)} · ${b.ref}` : `Due ${day(b.dueAt)}${b.overdue ? ' · overdue' : ''}`, b.overdue ? 'warn' : 'muted'))),
+    button('Sign out', signOut),
+  ]);
+}
+
+async function poll() {
+  // Do not redraw while someone is typing.
+  if (token && !document.activeElement?.matches('input, select')) {
+    try { await load(); } catch (e) {
+      if (e.status === 401) { token = null; sessionStorage.removeItem('service'); signIn(); }
+      else $('error').textContent = e.message;
+    }
+  }
+  setTimeout(poll, 4000);
+}
+
+if (!token) signIn();
+poll();

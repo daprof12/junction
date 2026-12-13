@@ -1,0 +1,7 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    { "name": "partner-demo", "runtimeExecutable": "node", "runtimeArgs": ["apps/partner-demo/app.js"], "port": 4200 },
+    { "name": "junction-demo", "runtimeExecutable": "node", "runtimeArgs": ["apps/server/src/server.js", "--demo"], "port": 4173 }
+  ]
+}

@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TestRide (a partner's app)</title>
+  <style>
+    body { font: 15px system-ui, sans-serif; max-width: 460px; margin: 0 auto; padding: 16px; background: #f4f0fa; color: #1f1633; }
+    h1 { color: #5b2da8; margin: 0 0 4px; } h2 { font-size: 16px; }
+    section { background: #fff; border-radius: 14px; padding: 14px; margin-bottom: 12px; }
+    button, select, input { font: inherit; padding: 10px; margin: 4px 0; border-radius: 8px; border: 1px solid #c9bbe6; width: 100%; box-sizing: border-box; }
+    button { background: #5b2da8; color: #fff; border: 0; cursor: pointer; }
+    .warn { color: #8a4b00; } .muted { color: #655a7c; } .log { font-size: 13px; white-space: pre-line; }
+  </style>
+</head>
+<body>
+  <h1>TestRide</h1>
+  <p class="muted">Another company's app, connected to Junction. Not Junction's own screen.</p>
+  <p id="problem" class="warn" role="alert"></p>
+  <section><h2>Our driver</h2><p id="driver"></p>
+    <select id="at" aria-label="Driver's area"></select>
+    <button id="online"></button><button id="elsewhere"></button></section>
+  <div id="jobs"></div>
+  <section><h2>Send an order to Junction</h2><p class="muted">For when we have a customer but no free car.</p>
+    <select id="from" aria-label="From"></select><select id="to" aria-label="To"></select><button id="order">Send order</button>
+    <div id="sent"></div></section>
+  <section><h2>Messages</h2><p id="hooks" class="muted"></p><p id="log" class="log"></p></section>
+  <script type="module" src="/page.js"></script>
+</body>
+</html>

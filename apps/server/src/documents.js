@@ -1,0 +1,184 @@
+// Identity, licence and vehicle documents: upload, review and expiry. A person reviews each
+// file; nothing here checks it against a government register.
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { AppError } from './domain.js';
+
+export const MAX_BYTES = 5 * 1024 * 1024;
+export const WARN_DAYS = 30;
+export const TYPES = {
+  // Optional for riders; shown to co-passengers as an "ID checked" badge.
+  rider: {
+    nin_slip: { label: 'NIN slip or card', required: true },
+    selfie: { label: 'Photo of your face', required: true },
+  },
+  driver: {
+    licence: { label: 'Driver’s licence', expires: true, required: true },
+    nin_slip: { label: 'NIN slip or card', required: true },
+    selfie: { label: 'Photo of your face', required: true },
+    vehicle_papers: { label: 'Vehicle papers', required: 'vehicle' },
+    insurance: { label: 'Insurance', expires: true, required: 'vehicle' },
+    roadworthiness: { label: 'Roadworthiness', expires: true },
+  },
+  company: {
+    cac_certificate: { label: 'CAC certificate', required: true },
+    director_id: { label: 'Director’s ID', required: true },
+    address_proof: { label: 'Proof of address' },
+    insurance: { label: 'Fleet insurance', expires: true },
+  },
+};
+
+// The file's first bytes decide its type. The name and header sent by the browser are ignored.
+function sniff(bytes) {
+  if (bytes.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))) return 'image/jpeg';
+  if (bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (bytes.subarray(0, 5).toString('latin1') === '%PDF-') return 'application/pdf';
+  throw new AppError(400, 'bad_file', 'Upload a JPEG, PNG or PDF file');
+}
+
+export function memoryFiles() {
+  const files = new Map();
+  return { put: (id, bytes) => files.set(id, bytes), get: (id) => files.get(id), remove: (id) => files.delete(id) };
+}
+
+// Files are encrypted on disk when a key is given (DOCUMENT_KEY).
+export function diskFiles(dir, passphrase) {
+  const key = passphrase ? createHash('sha256').update(passphrase).digest() : null;
+  return {
+    put(id, bytes) {
+      mkdirSync(dir, { recursive: true });
+      if (!key) return writeFileSync(join(dir, id), bytes);
+      const iv = randomBytes(12);
+      const cipher = createCipheriv('aes-256-gcm', key, iv);
+      const body = Buffer.concat([cipher.update(bytes), cipher.final()]);
+      return writeFileSync(join(dir, id), Buffer.concat([Buffer.from('ENC1'), iv, cipher.getAuthTag(), body]));
+    },
+    get(id) {
+      const raw = readFileSync(join(dir, id));
+      if (raw.subarray(0, 4).toString('latin1') !== 'ENC1') return raw;
+      if (!key) throw new AppError(500, 'no_key', 'DOCUMENT_KEY is needed to open this file');
+      const decipher = createDecipheriv('aes-256-gcm', key, raw.subarray(4, 16));
+      decipher.setAuthTag(raw.subarray(16, 32));
+      return Buffer.concat([decipher.update(raw.subarray(32)), decipher.final()]);
+    },
+    remove: (id) => rmSync(join(dir, id), { force: true }),
+  };
+}
+
+export class Documents {
+  constructor(platform, files = memoryFiles()) {
+    this.platform = platform;
+    this.files = files;
+    this.items = new Map();
+    this.recent = new Map(); // ownerId -> upload times
+    platform.blocker = (driver) => this.expiredFor('driver', driver.id);
+  }
+
+  upload(ownerRole, ownerId, { type, expiresOn }, bytes) {
+    const spec = Object.hasOwn(TYPES[ownerRole] ?? {}, type) ? TYPES[ownerRole][type] : null;
+    if (!spec) throw new AppError(400, 'bad_type', 'Unknown document type');
+    if (!bytes.length || bytes.length > MAX_BYTES) throw new AppError(413, 'too_large', 'The file must be 5 MB or smaller');
+    const mime = sniff(bytes);
+    const now = this.platform.now();
+    let expiresAt = null;
+    if (spec.expires) {
+      expiresAt = /^\d{4}-\d{2}-\d{2}$/.test(expiresOn ?? '') ? Date.parse(`${expiresOn}T23:59:59+01:00`) : NaN;
+      if (Number.isNaN(expiresAt)) throw new AppError(400, 'bad_date', 'Enter the expiry date on the document');
+      if (expiresAt < now) throw new AppError(400, 'expired', 'This document has already expired');
+    }
+    const times = (this.recent.get(ownerId) ?? []).filter((t) => now - t < 3_600_000);
+    if (times.length >= 20) throw new AppError(429, 'too_many', 'Too many uploads. Try again in an hour.');
+    this.recent.set(ownerId, [...times, now]);
+    // An approved file stays in force until its replacement is approved.
+    for (const old of this.#of(ownerRole, ownerId)) {
+      if (old.type === type && old.status !== 'APPROVED') this.#delete(old);
+    }
+    const doc = { id: randomUUID(), ownerRole, ownerId, type, mime, size: bytes.length, expiresAt, status: 'PENDING', reason: '', at: now };
+    this.files.put(doc.id, bytes);
+    this.items.set(doc.id, doc);
+    return doc;
+  }
+
+  #of(ownerRole, ownerId) {
+    return [...this.items.values()].filter((d) => d.ownerRole === ownerRole && d.ownerId === ownerId);
+  }
+
+  #delete(doc) {
+    this.files.remove(doc.id);
+    this.items.delete(doc.id);
+  }
+
+  removeAll(ownerRole, ownerId) {
+    for (const doc of this.#of(ownerRole, ownerId)) this.#delete(doc);
+  }
+
+  // A changed vehicle needs its papers again.
+  removeVehicleDocs(driverId) {
+    for (const doc of this.#of('driver', driverId)) {
+      if (TYPES.driver[doc.type].required === 'vehicle' || doc.type === 'roadworthiness') this.#delete(doc);
+    }
+  }
+
+  #needs(role, spec, id) {
+    // For a car our fleet team manages, the team holds its papers and insurance, not the driver.
+    if (spec.required === 'vehicle') return !!this.platform.drivers.get(id)?.hasVehicle && !this.fleetHolds?.(id);
+    return !!spec.required;
+  }
+
+  // One line per document type: what the owner sees, without the file itself.
+  status(role, id) {
+    const now = this.platform.now();
+    const mine = this.#of(role, id).sort((a, b) => b.at - a.at);
+    return Object.entries(TYPES[role]).map(([type, spec]) => {
+      const latest = mine.find((d) => d.type === type) ?? null;
+      const days = latest?.expiresAt ? Math.ceil((latest.expiresAt - now) / 86_400_000) : null;
+      return {
+        type, label: spec.label, expires: !!spec.expires, required: this.#needs(role, spec, id),
+        status: latest ? (days !== null && days <= 0 ? 'EXPIRED' : latest.status) : 'MISSING',
+        reason: latest?.reason ?? '', expiresAt: latest?.expiresAt ?? null, expiringSoon: days !== null && days > 0 && days <= WARN_DAYS,
+      };
+    });
+  }
+
+  // Required documents that are not yet approved and in date.
+  missing(role, id) {
+    const now = this.platform.now();
+    const good = this.#of(role, id).filter((d) => d.status === 'APPROVED' && (!d.expiresAt || d.expiresAt >= now));
+    return Object.entries(TYPES[role]).filter(([type, spec]) => this.#needs(role, spec, id) && !good.some((d) => d.type === type)).map(([, spec]) => spec.label);
+  }
+
+  expiredFor(role, id) {
+    const now = this.platform.now();
+    const approved = this.#of(role, id).filter((d) => d.status === 'APPROVED' && d.expiresAt);
+    const lapsed = approved.find((d) => d.expiresAt < now && !approved.some((x) => x.type === d.type && x.expiresAt >= now));
+    return lapsed ? `${TYPES[role][lapsed.type].label} has expired. Upload a new one.` : null;
+  }
+
+  review(id, approve, reason = '') {
+    const doc = this.items.get(id);
+    if (!doc) throw new AppError(404, 'not_found', 'Document not found');
+    const why = String(reason ?? '').trim().slice(0, 200);
+    if (!approve && !why) throw new AppError(400, 'missing_field', 'Say why it is rejected');
+    doc.status = approve ? 'APPROVED' : 'REJECTED';
+    doc.reason = approve ? '' : why;
+    if (approve) {
+      for (const old of this.#of(doc.ownerRole, doc.ownerId)) if (old.type === doc.type && old.id !== id) this.#delete(old);
+    }
+    return doc;
+  }
+
+  queue(nameOf) {
+    return [...this.items.values()].filter((d) => d.status === 'PENDING')
+      .map((d) => ({ ...d, owner: nameOf(d.ownerRole, d.ownerId), label: TYPES[d.ownerRole][d.type].label }));
+  }
+
+  // Only the owner and the operations team may open a file.
+  open(role, subjectId, id) {
+    const doc = this.items.get(id);
+    if (!doc || (role !== 'admin' && !(doc.ownerRole === role && doc.ownerId === subjectId))) {
+      throw new AppError(404, 'not_found', 'Document not found');
+    }
+    return { mime: doc.mime, bytes: this.files.get(id) };
+  }
+}

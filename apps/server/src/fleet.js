@@ -1,0 +1,372 @@
+// Companies without their own app: verification, vehicles, plans (drive-to-own, rent,
+// commission, salary), contracts, payment records, support desk and safety desk.
+// This records money; it never moves it. In memory, like platform.js.
+import { randomUUID } from 'node:crypto';
+import { AppError, CLASSES, cleanList } from './domain.js';
+
+export const COMPANY_TYPES = ['fleet', 'dealer', 'operator'];
+export const PLAN_TYPES = ['drive_to_own', 'rent_to_drive', 'commission', 'salary', 'other'];
+const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
+const MAX_COMMISSION_BPS = 4000;
+
+const text = (value, name, max = 80, required = true) => {
+  const s = String(value ?? '').trim().slice(0, max);
+  if (required && !s) throw new AppError(400, 'missing_field', `${name} is required`);
+  return s;
+};
+const money = (value, name, required) => {
+  if (!required && (value == null || value === 0)) return 0;
+  if (!Number.isSafeInteger(value) || value <= 0 || value > 10 ** 11) {
+    throw new AppError(400, 'bad_amount', `${name} must be a positive amount`);
+  }
+  return value;
+};
+const find = (map, id, what) => {
+  const item = map.get(id);
+  if (!item) throw new AppError(404, 'not_found', `${what} not found`);
+  return item;
+};
+
+export class Fleet {
+  constructor(platform) {
+    this.platform = platform;
+    this.now = () => platform.now();
+    this.companies = new Map();
+    this.vehicles = new Map();
+    this.plans = new Map();
+    this.applications = new Map();
+    this.contracts = new Map();
+    this.tickets = new Map();
+    this.notes = []; // { companyId, driverId, text, at }
+    this.audit = [];
+    this.activity = []; // what company staff did
+    platform.onComplete.push((order, driver) => this.#tripDone(order, driver));
+  }
+
+  // ---- companies and verification ----
+  registerCompany({ name, type, regNo, contactName, phone }) {
+    if (!COMPANY_TYPES.includes(type)) throw new AppError(400, 'bad_type', 'Unknown company type');
+    const company = {
+      id: randomUUID(), name: text(name, 'Company name'), type, regNo: text(regNo, 'Registration number', 30),
+      contactName: text(contactName, 'Contact name'), phone: text(phone, 'Phone', 20),
+      status: 'PENDING', reason: '', createdAt: this.now(),
+    };
+    if ([...this.companies.values()].some((c) => c.regNo.toLowerCase() === company.regNo.toLowerCase())) {
+      throw new AppError(409, 'duplicate', 'That registration number is already registered');
+    }
+    this.companies.set(company.id, company);
+    return company;
+  }
+
+  company(id) {
+    return find(this.companies, id, 'Company');
+  }
+
+  #verified(id) {
+    const c = this.company(id);
+    if (c.status !== 'VERIFIED') throw new AppError(403, 'not_verified', 'Your company is still waiting for verification');
+    const missing = this.blocker?.(id);
+    if (missing) throw new AppError(403, 'documents', missing);
+    return c;
+  }
+
+  review(kind, id, approve, reason = '') {
+    const why = text(reason, 'Reason', 200, !approve);
+    if (kind === 'company') {
+      const c = this.company(id);
+      c.status = approve ? 'VERIFIED' : 'REJECTED';
+      c.reason = why;
+      if (approve) this.platform.partners[c.id] = { name: c.name, managed: true, supplyBps: 0, demandBps: 0 };
+    } else if (kind === 'driver') {
+      const d = this.platform.driver(id);
+      if (!approve && d.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
+      d.verified = !!approve;
+      d.rejection = why;
+      if (!approve) d.online = false;
+    } else throw new AppError(400, 'bad_kind', 'Unknown review type');
+    this.audit.push({ action: approve ? 'approve' : 'reject', kind, id, reason: why, at: this.now() });
+  }
+
+  reviewQueue() {
+    return {
+      companies: [...this.companies.values()].filter((c) => c.status === 'PENDING'),
+      drivers: [...this.platform.drivers.values()].filter((d) => !d.verified && !d.rejection)
+        .map((d) => ({ id: d.id, name: d.name, plate: d.plate, licenceNo: d.licenceNo, ninLast4: d.ninLast4 })),
+    };
+  }
+
+  // Name and registration number were verified, so only contact details can be edited here.
+  updateCompany(companyId, { contactName, email }) {
+    const c = this.company(companyId);
+    if (contactName !== undefined) c.contactName = text(contactName, 'Contact name');
+    if (email !== undefined) c.email = text(email, 'Email', 80, false);
+    return c;
+  }
+
+  #ownVehicle(companyId, vehicleId) {
+    this.#verified(companyId);
+    const v = find(this.vehicles, vehicleId, 'Vehicle');
+    if (v.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your vehicle');
+    return v;
+  }
+
+  editVehicle(companyId, vehicleId, { model, features, rangeKm }) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    if (model !== undefined) v.model = text(model, 'Model', 40);
+    if (features !== undefined) v.features = cleanList(features).filter((x) => x !== 'ev');
+    if (rangeKm !== undefined) v.rangeKm = Math.max(0, Number(rangeKm) || 0);
+    const contract = [...this.contracts.values()].find((c) => c.vehicleId === v.id && c.status === 'ACTIVE');
+    if (contract) Object.assign(this.platform.driver(contract.driverId), { features: v.features, rangeKm: v.rangeKm });
+    return v;
+  }
+
+  // Retired vehicles are kept, because past statements refer to them.
+  retireVehicle(companyId, vehicleId) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    if (v.status !== 'AVAILABLE') throw new AppError(409, 'vehicle_unavailable', 'Only a free vehicle can be removed');
+    v.status = 'RETIRED';
+    return v;
+  }
+
+  // Closing stops new applications. Signed contracts keep their terms.
+  closePlan(companyId, planId) {
+    const plan = find(this.plans, planId, 'Plan');
+    if (plan.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your plan');
+    plan.open = false;
+    for (const a of this.applications.values()) if (a.planId === planId && a.status === 'APPLIED') a.status = 'DECLINED';
+    return plan;
+  }
+
+  // ---- vehicles and plans ----
+  addVehicle(companyId, { plate, model, vehicleClass, ev, rangeKm, features }) {
+    this.#verified(companyId);
+    if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    const vehicle = {
+      id: randomUUID(), companyId, plate: text(plate, 'Plate', 12).toUpperCase(), model: text(model, 'Model', 40),
+      vehicleClass, ev: !!ev, rangeKm: Math.max(0, Number(rangeKm) || 0), status: 'AVAILABLE',
+      features: cleanList(features).filter((x) => x !== 'ev'),
+    };
+    if ([...this.vehicles.values()].some((v) => v.plate === vehicle.plate)) {
+      throw new AppError(409, 'duplicate', 'That plate is already registered');
+    }
+    this.vehicles.set(vehicle.id, vehicle);
+    return vehicle;
+  }
+
+  addPlan(companyId, { type, title, description, totalKobo, periodKobo, period, depositKobo, commissionBps }) {
+    this.#verified(companyId);
+    if (!PLAN_TYPES.includes(type)) throw new AppError(400, 'bad_type', 'Unknown plan type');
+    const recurring = ['drive_to_own', 'rent_to_drive', 'salary'].includes(type);
+    if (recurring && !PERIOD_MS[period]) throw new AppError(400, 'bad_period', 'Period must be day or week');
+    const bps = type === 'commission' ? commissionBps : 0;
+    if (type === 'commission' && !(Number.isInteger(bps) && bps > 0 && bps <= MAX_COMMISSION_BPS)) {
+      throw new AppError(400, 'bad_commission', 'Commission must be above 0% and at most 40%');
+    }
+    const plan = {
+      id: randomUUID(), companyId, type, title: text(title, 'Title'), description: text(description, 'Description', 500),
+      totalKobo: money(totalKobo, 'Total price', type === 'drive_to_own'),
+      periodKobo: money(periodKobo, 'Amount per period', recurring), period: recurring ? period : null,
+      depositKobo: money(depositKobo, 'Deposit', false), commissionBps: bps, open: true,
+    };
+    if (type === 'drive_to_own' && plan.depositKobo >= plan.totalKobo) {
+      throw new AppError(400, 'bad_amount', 'Deposit must be below the total price');
+    }
+    this.plans.set(plan.id, plan);
+    return plan;
+  }
+
+  openPlans() {
+    return [...this.plans.values()].filter((p) => p.open && this.company(p.companyId).status === 'VERIFIED')
+      .map((p) => ({ ...p, companyName: this.company(p.companyId).name }));
+  }
+
+  // ---- applications and contracts ----
+  apply(driverId, planId, acceptTerms) {
+    this.platform.driver(driverId);
+    const plan = find(this.plans, planId, 'Plan');
+    if (!plan.open || this.company(plan.companyId).status !== 'VERIFIED') throw new AppError(409, 'closed', 'This plan is closed');
+    if (acceptTerms !== true) throw new AppError(400, 'terms', 'Accept the terms to apply');
+    if (this.activeContract(driverId)) throw new AppError(409, 'has_contract', 'You already have an active contract');
+    const same = [...this.applications.values()]
+      .find((a) => a.driverId === driverId && a.planId === planId && a.status === 'APPLIED');
+    if (same) return same;
+    // Terms are frozen at the moment the driver accepts them.
+    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, status: 'APPLIED', at: this.now() };
+    this.applications.set(application.id, application);
+    return application;
+  }
+
+  decide(companyId, applicationId, { approve, vehicleId }) {
+    this.#verified(companyId);
+    const application = find(this.applications, applicationId, 'Application');
+    if (application.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your application');
+    if (application.status !== 'APPLIED') throw new AppError(409, 'bad_state', `Application is ${application.status}`);
+    if (!approve) {
+      application.status = 'DECLINED';
+      return application;
+    }
+    const driver = this.platform.driver(application.driverId);
+    if (!driver.verified) throw new AppError(409, 'not_verified', 'Platform verification of this driver is still pending');
+    if (driver.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
+    if (this.activeContract(driver.id)) throw new AppError(409, 'has_contract', 'Driver already has a contract');
+    const vehicle = find(this.vehicles, vehicleId, 'Vehicle');
+    if (vehicle.companyId !== companyId || vehicle.status !== 'AVAILABLE') {
+      throw new AppError(409, 'vehicle_unavailable', 'Choose one of your available vehicles');
+    }
+    const contract = {
+      id: randomUUID(), companyId, driverId: driver.id, vehicleId, terms: application.terms,
+      status: 'ACTIVE', startedAt: this.now(), endedAt: null, paidKobo: application.terms.depositKobo,
+      commissionKobo: 0, payments: [],
+    };
+    this.contracts.set(contract.id, contract);
+    vehicle.status = 'ASSIGNED';
+    application.status = 'APPROVED';
+    Object.assign(driver, {
+      partnerId: companyId, plate: vehicle.plate, vehicleClass: vehicle.vehicleClass,
+      ev: vehicle.ev, rangeKm: vehicle.rangeKm, hasVehicle: true, features: vehicle.features,
+      deliveries: CLASSES[vehicle.vehicleClass].modes.includes('delivery'),
+    });
+    return contract;
+  }
+
+  activeContract(driverId) {
+    return [...this.contracts.values()].find((c) => c.driverId === driverId && c.status === 'ACTIVE') ?? null;
+  }
+
+  // What the driver owes (or, for salary, has been paid) as of now.
+  statement(contract) {
+    const t = contract.terms;
+    const until = contract.endedAt ?? this.now();
+    const periods = t.period ? Math.floor((until - contract.startedAt) / PERIOD_MS[t.period]) + 1 : 0;
+    let chargedKobo = contract.commissionKobo;
+    if (t.type === 'rent_to_drive') chargedKobo = t.depositKobo + periods * t.periodKobo;
+    if (t.type === 'drive_to_own') chargedKobo = Math.min(t.totalKobo, t.depositKobo + periods * t.periodKobo);
+    const salary = t.type === 'salary';
+    return {
+      contractId: contract.id, status: contract.status, terms: t, startedAt: contract.startedAt,
+      plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name,
+      chargedKobo, paidKobo: contract.paidKobo,
+      arrearsKobo: salary ? 0 : Math.max(0, chargedKobo - contract.paidKobo),
+      toOwnKobo: t.type === 'drive_to_own' ? Math.max(0, t.totalKobo - contract.paidKobo) : null,
+      payments: contract.payments.slice(-20),
+    };
+  }
+
+  // The company records money it has received (or, for salary, paid). `ref` stops double entry.
+  recordPayment(companyId, contractId, { amountKobo, ref, method }) {
+    const contract = find(this.contracts, contractId, 'Contract');
+    if (contract.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your contract');
+    const reference = text(ref, 'Payment reference', 40);
+    if (contract.payments.some((p) => p.ref === reference)) return this.statement(contract);
+    if (contract.status === 'COMPLETED') throw new AppError(409, 'bad_state', 'Contract is already paid off');
+    const amount = money(amountKobo, 'Amount', true);
+    const t = contract.terms;
+    if (t.type === 'drive_to_own' && contract.paidKobo + amount > t.totalKobo) {
+      throw new AppError(400, 'overpaid', 'Amount is more than what is left to own the vehicle');
+    }
+    contract.paidKobo += amount;
+    contract.payments.push({ ref: reference, amountKobo: amount, method: text(method, 'Method', 20, false) || 'transfer', at: this.now() });
+    if (t.type === 'drive_to_own' && contract.paidKobo === t.totalKobo) {
+      contract.status = 'COMPLETED';
+      contract.endedAt = this.now();
+      this.vehicles.get(contract.vehicleId).status = 'OWNED_BY_DRIVER';
+    }
+    return this.statement(contract);
+  }
+
+  endContract(companyId, contractId) {
+    const contract = find(this.contracts, contractId, 'Contract');
+    if (contract.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your contract');
+    if (contract.status !== 'ACTIVE') throw new AppError(409, 'bad_state', `Contract is ${contract.status}`);
+    const driver = this.platform.driver(contract.driverId);
+    if (driver.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
+    contract.status = 'ENDED';
+    contract.endedAt = this.now();
+    this.vehicles.get(contract.vehicleId).status = 'AVAILABLE';
+    Object.assign(driver, { partnerId: null, plate: '', hasVehicle: false, online: false, features: [] });
+    return this.statement(contract);
+  }
+
+  commissionFor(driverId, fareKobo) {
+    const contract = this.activeContract(driverId);
+    return contract?.terms.type === 'commission' ? Math.floor((fareKobo * contract.terms.commissionBps) / 10000) : 0;
+  }
+
+  #tripDone(order, driver) {
+    const contract = this.activeContract(driver.id);
+    if (contract) contract.commissionKobo += this.commissionFor(driver.id, order.fareKobo);
+  }
+
+  // ---- company dashboard and CRM ----
+  dashboard(companyId) {
+    const company = this.company(companyId);
+    const own = (map) => [...map.values()].filter((x) => x.companyId === companyId);
+    const person = (id) => {
+      const d = this.platform.driver(id);
+      return {
+        driverId: id, name: d.name, verified: d.verified, online: d.online, onTrip: !!d.lock, trips: d.completed,
+        earningsKobo: d.earningsKobo, notes: this.notes.filter((n) => n.companyId === companyId && n.driverId === id),
+      };
+    };
+    const contracts = own(this.contracts);
+    return {
+      company,
+      vehicles: own(this.vehicles),
+      plans: own(this.plans),
+      applications: own(this.applications).filter((a) => a.status === 'APPLIED').map((a) => ({ ...a, driver: person(a.driverId) })),
+      drivers: contracts.map((c) => ({ ...person(c.driverId), contract: this.statement(c) })),
+      incidents: this.incidentsFor(companyId),
+      tickets: [...this.tickets.values()].filter((t) => t.companyId === companyId),
+    };
+  }
+
+  addNote(companyId, driverId, note) {
+    const related = [...this.applications.values(), ...this.contracts.values()]
+      .some((x) => x.companyId === companyId && x.driverId === driverId);
+    if (!related) throw new AppError(403, 'not_yours', 'Not one of your drivers or applicants');
+    this.notes.push({ companyId, driverId, text: text(note, 'Note', 500), at: this.now() });
+  }
+
+  // ---- support desk ----
+  openTicket(role, userId, { subject, message }) {
+    const companyId = role === 'driver' ? this.platform.driver(userId).partnerId : null;
+    const open = [...this.tickets.values()].filter((t) => t.userId === userId && t.status === 'OPEN');
+    if (open.length >= 5) throw new AppError(429, 'too_many', 'You already have 5 open requests');
+    const ticket = {
+      id: randomUUID(), role, userId, companyId: this.companies.has(companyId) ? companyId : null,
+      subject: text(subject, 'Subject'), status: 'OPEN', at: this.now(),
+      messages: [{ from: role, text: text(message, 'Message', 1000), at: this.now() }],
+    };
+    this.tickets.set(ticket.id, ticket);
+    return ticket;
+  }
+
+  myTickets(userId) {
+    return [...this.tickets.values()].filter((t) => t.userId === userId);
+  }
+
+  replyTicket(role, actorId, ticketId, { message, resolve }) {
+    const t = find(this.tickets, ticketId, 'Ticket');
+    const allowed = role === 'admin' || (role === 'company' ? t.companyId === actorId : t.userId === actorId);
+    if (!allowed) throw new AppError(403, 'not_yours', 'Not your request');
+    if (message) t.messages.push({ from: role, text: text(message, 'Message', 1000), at: this.now() });
+    if (resolve === true) t.status = 'RESOLVED';
+    return t;
+  }
+
+  // ---- safety desk ----
+  incidentsFor(companyId = null) {
+    return this.platform.incidents
+      .map((i) => ({ ...i, driverName: i.driverId ? this.platform.drivers.get(i.driverId)?.name : undefined }))
+      .filter((i) => companyId === null || this.platform.drivers.get(i.driverId)?.partnerId === companyId);
+  }
+
+  updateIncident(id, status) {
+    const incident = this.platform.incidents.find((i) => i.id === id);
+    if (!incident) throw new AppError(404, 'not_found', 'Incident not found');
+    if (!['ACKNOWLEDGED', 'RESOLVED'].includes(status)) throw new AppError(400, 'bad_status', 'Unknown status');
+    incident.status = status;
+    this.audit.push({ action: status.toLowerCase(), kind: 'incident', id, at: this.now() });
+    return incident;
+  }
+}

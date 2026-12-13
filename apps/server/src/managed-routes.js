@@ -1,0 +1,69 @@
+// Managed fleets: routes for operations, car owners, drivers, insurers and workshops.
+// Returns undefined when the path is not one of these.
+import { AppError } from './domain.js';
+
+export async function managedRoutes({ req, path, body, managed, session, tokenFor }) {
+  const route = `${req.method} ${path}`;
+  const match = (method, pattern) => req.method === method && path.match(pattern);
+  let m;
+
+  // ---- operations ----
+  if (path.startsWith('/v1/admin/fleet') || path.startsWith('/v1/admin/vendors')) {
+    session(req, 'admin');
+    if (route === 'GET /v1/admin/fleet') return managed.board();
+    if (route === 'POST /v1/admin/vendors') return managed.addVendor(body);
+    if ((m = match('POST', /^\/v1\/admin\/vendors\/([\w-]+)\/key$/))) return managed.issueKey(m[1]);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)$/))) return body.end === true ? managed.end(m[1], body) : managed.decide(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)\/payout$/))) return managed.payOwner(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)\/receipt$/))) return managed.receiveFromOwner(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/cars\/([\w-]+)\/(handover|assign|cover|claim|job)$/))) {
+      const [, id, action] = m;
+      if (action === 'handover') return managed.handover(id, body);
+      if (action === 'assign') return managed.assign(id, body);
+      if (action === 'cover') return managed.requestCover(id, body);
+      if (action === 'claim') return managed.fileClaim(id, body);
+      return managed.requestJob(id, body);
+    }
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/jobs\/([\w-]+)$/))) return managed.decideJob(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/reports\/([\w-]+)$/))) return managed.closeReport(m[1]);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/bills\/([\w-]+)\/pay$/))) return managed.payBill(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/companies\/([\w-]+)\/plans$/))) return managed.addPlan(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/applications\/([\w-]+)$/))) return managed.application(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/payments$/))) return managed.driverPayment(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/end$/))) return managed.endContract(m[1]);
+    throw new AppError(404, 'not_found', 'Not found');
+  }
+
+  // ---- car owners ----
+  if (path === '/v1/company/managed') {
+    const who = session(req, 'company');
+    if (req.method === 'GET') return managed.ownerView(who.id);
+    if (who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can ask for this service');
+    return managed.request(who.id, body);
+  }
+  if (req.method === 'POST' && path.startsWith('/v1/company/')) {
+    managed.assertOwnerMay(session(req, 'company').id, path, body);
+    return undefined;
+  }
+
+  // ---- drivers ----
+  if (route === 'GET /v1/drivers/me/car') return managed.driverCar(session(req, 'driver').id);
+  if (route === 'POST /v1/drivers/me/car/report') return managed.report(session(req, 'driver').id, body);
+
+  // ---- insurers and workshops ----
+  if (route === 'POST /v1/service/session') {
+    const vendor = managed.login(body.name, body.key);
+    return { token: tokenFor('vendor', `${vendor.id}~${vendor.keyVersion}`) };
+  }
+  if (path.startsWith('/v1/service/')) {
+    const [id, version] = session(req, 'vendor').id.split('~');
+    // A new key ends every earlier sign-in.
+    if (String(managed.vendor(id).keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
+    if (route === 'GET /v1/service/overview') return managed.portal(id);
+    if ((m = match('POST', /^\/v1\/service\/policies\/([\w-]+)$/))) return managed.answerCover(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/service\/claims\/([\w-]+)$/))) return managed.stepClaim(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/service\/jobs\/([\w-]+)$/))) return managed.stepJob(id, m[1], body);
+    throw new AppError(404, 'not_found', 'Not found');
+  }
+  return undefined;
+}

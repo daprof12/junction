@@ -1,0 +1,12 @@
+{
+  "name": "junction",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "start": "node apps/server/src/server.js",
+    "demo": "node apps/server/src/server.js --demo",
+    "test": "node --test apps/server/test/platform.test.js apps/server/test/fleet.test.js apps/server/test/campaigns.test.js apps/server/test/account.test.js apps/server/test/profile.test.js apps/server/test/pool.test.js apps/server/test/ops.test.js apps/server/test/partners.test.js apps/server/test/geo.test.js apps/server/test/managed.test.js"
+  }
+}
