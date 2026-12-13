@@ -67,7 +67,8 @@ export async function walletScreen(token) {
       a.phone ? p(a.phone, 'muted') : null, money, ref,
       button('Record payment received', () => send(`${path}/payment`, { amountKobo: kobo(money), ref: ref.value }), 'primary'), why,
       button('Add to balance', () => send(`${path}/adjust`, { amountKobo: kobo(money), direction: 'add', note: why.value })),
-      button('Take from balance', () => send(`${path}/adjust`, { amountKobo: kobo(money), direction: 'take', note: why.value })));
+      button('Take from balance', () => send(`${path}/adjust`, { amountKobo: kobo(money), direction: 'take', note: why.value })),
+      a.hasPin ? button('Reset wallet PIN', () => send(`${path}/reset-pin`, {})) : null);
   };
   const waiting = (w, gateway) => {
     const topUp = w.type === 'topup';

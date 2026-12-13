@@ -214,6 +214,12 @@ export class Documents {
     return !!spec.required;
   }
 
+  // The newest copy of one kind of document that has not been turned down, without the file itself.
+  latest(role, id, type) {
+    const found = this.#of(role, id).filter((d) => d.type === type && d.status !== 'REJECTED').sort((a, b) => b.at - a.at)[0];
+    return found ? { id: found.id, mime: found.mime, type, label: TYPES[role][type].label } : null;
+  }
+
   // One line per document type: what the owner sees, without the file itself.
   status(role, id) {
     const now = this.platform.now();

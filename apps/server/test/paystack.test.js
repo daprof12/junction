@@ -48,6 +48,12 @@ async function start(t) {
   const desk = (await call('POST', '/v1/admin/session', { key: 'k' })).data.token;
   const code = (await call('POST', '/v1/auth/start', { role: 'rider', phone: '08030000001' })).data.demoCode;
   const rider = (await call('POST', '/v1/auth/verify', { role: 'rider', phone: '08030000001', code, name: 'Ada' })).data.token;
+  // The rider uploads their slip, asks to be checked, is approved and chooses a PIN.
+  await call('POST', '/v1/documents?type=nin_slip', '%PDF-1.4 slip', rider);
+  await call('POST', '/v1/wallet/identity', { name: 'Ada Obi', nin: '12345678901' }, rider);
+  const [ask] = (await call('GET', '/v1/admin/identity', null, desk)).data;
+  await call('POST', `/v1/admin/identity/rider/${ask.id}`, { approve: true }, desk);
+  await call('POST', '/v1/wallet/pin', { pin: '4826' }, rider);
   const wallet = async () => (await call('GET', '/v1/wallet', null, rider)).data;
   const notify = (event, reference, key = KEY) => {
     const raw = JSON.stringify({ event, data: { reference } });
@@ -88,10 +94,10 @@ test('an online top-up counts once, and only what Paystack confirms', async (t) 
 test('a payout goes to a confirmed account, is never sent twice and comes back if it fails', async (t) => {
   const { state, call, desk, rider, wallet, notify, pay } = await start(t);
   await call('POST', '/v1/wallet/verify', { reference: await pay(900_000) }, rider);
-  assert.equal((await call('POST', '/v1/wallet/withdraw', { amountKobo: 100_000, payTo: 'anyone' }, rider)).data.error.code, 'no_bank');
-  const bank = await call('POST', '/v1/wallet/bank', { accountNumber: '0123456789', bankCode: '001' }, rider);
+  assert.equal((await call('POST', '/v1/wallet/withdraw', { amountKobo: 100_000, pin: '4826' }, rider)).data.error.code, 'no_bank');
+  const bank = await call('POST', '/v1/wallet/bank', { accountNumber: '0123456789', bankCode: '001', pin: '4826' }, rider);
   assert.deepEqual(bank.data, { accountName: 'ADA OBI', bankName: 'Test Bank', last4: '6789' });
-  await call('POST', '/v1/wallet/withdraw', { amountKobo: 400_000 }, rider);
+  await call('POST', '/v1/wallet/withdraw', { amountKobo: 400_000, pin: '4826' }, rider);
   const waiting = async () => (await call('GET', '/v1/admin/wallets', null, desk)).data.waiting;
   const [w] = await waiting();
   assert.equal(w.payTo, 'ADA OBI · Test Bank ····6789');

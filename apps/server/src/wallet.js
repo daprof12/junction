@@ -3,6 +3,7 @@
 // transfer, and finance confirms each one. Holding real balances needs a licensed provider.
 import { randomUUID } from 'node:crypto';
 import { AppError } from './domain.js';
+import { checkPin, namesMatch, setPin } from './identity.js';
 
 export const KINDS = ['rider', 'driver', 'company'];
 // Our share of what a company or car owner earns from drivers. Finance can change it.
@@ -27,7 +28,9 @@ export class Wallet {
     Object.assign(this, { platform, fleet, managed });
     this.entries = new Map(); // top-ups, payments, adjustments and withdrawals
     this.settings = new Map(); // limitKobo, companyFeeBps, payInto
-    this.banks = new Map(); // where each person is paid: Paystack's code, never the account number
+    this.banks = new Map(); // where each person is paid
+    this.identities = new Map(); // the name on each person's NIN, once staff have checked it
+    this.pins = new Map();
     // Off until finance sets a limit: then a driver who owes more cannot go online.
     const before = platform.blocker;
     platform.blocker = (d) => before?.(d) ?? this.#blocked(d);
@@ -184,10 +187,8 @@ export class Wallet {
     const lines = [...this.#activity(kind, id), ...entries].sort((a, b) => b.at - a.at).slice(0, 200);
     // Payments started today that we have not heard back about.
     const unfinished = mine.filter((e) => e.status === 'CHECKOUT' && this.platform.now() - e.at < 86_400_000).slice(-3).map((e) => ({ reference: e.ref, amountKobo: e.amountKobo }));
-    const bank = this.banks.get(`${kind}:${id}`);
     return {
       balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto, unfinished,
-      bank: bank ? { accountName: bank.accountName, bankName: bank.bankName, last4: bank.last4 } : null,
       limitKobo: kind === 'driver' ? this.limitKobo : 0, companyFeeBps: kind === 'company' ? this.companyFeeBps : 0, lines,
     };
   }
@@ -212,14 +213,16 @@ export class Wallet {
   }
 
   // Held back from the balance at once, so it cannot be asked for twice.
-  withdraw(kind, id, { amountKobo, payTo }, { gateway = false } = {}) {
+  withdraw(kind, id, { amountKobo, pin }, { gateway = false } = {}) {
     const value = amount(amountKobo);
-    // With Paystack on, money only goes to a bank account whose name the bank has confirmed.
-    const bank = gateway ? this.banks.get(`${kind}:${id}`) : null;
-    if (gateway && !bank) throw new AppError(400, 'no_bank', 'Add your bank account first');
-    const account = bank ? `${bank.accountName} · ${bank.bankName} ····${bank.last4}` : text(payTo, 80, 'Enter your bank, account number and account name');
+    if (value < 10_000) throw new AppError(400, 'bad_amount', 'The least you can withdraw is ₦100');
+    if (!this.bankOf(kind, id, gateway)) throw new AppError(400, 'no_bank', 'Add your bank account first');
+    const bank = this.banks.get(`${kind}:${id}`);
+    this.checkAccountName(kind, id, bank.accountName); // names can change after an account is saved
     if (value > this.available(kind, id)) throw new AppError(400, 'insufficient', 'That is more than you can withdraw');
-    return this.#add(kind, id, 'withdrawal', -value, { status: 'REQUESTED', note: 'Withdrawal', payTo: account, ...(bank && { recipient: bank.recipient }) }, kind);
+    this.confirmPin(kind, id, pin);
+    const payTo = gateway ? `${bank.accountName} · ${bank.bankName} ····${bank.last4}` : bank.payTo;
+    return this.#add(kind, id, 'withdrawal', -value, { status: 'REQUESTED', note: 'Withdrawal', payTo, ...(gateway && { recipient: bank.recipient }) }, kind);
   }
 
   // Changing your mind is allowed until the money is on its way.
@@ -229,9 +232,93 @@ export class Wallet {
     Object.assign(entry, { status: 'REJECTED', note: `${entry.note} (cancelled)` });
   }
 
-  saveBank(kind, id, { recipient, accountName, bankName, last4 }) {
-    this.banks.set(`${kind}:${id}`, { recipient: String(recipient), accountName: String(accountName), bankName, last4, at: this.platform.now() });
-    return { accountName: String(accountName), bankName, last4 };
+  // ---- who is being paid ----
+  // A registered business is paid into an account in the business name.
+  #business(kind, id) {
+    const company = kind === 'company' ? this.fleet.companies.get(id) : null;
+    return company && company.type !== 'private_owner' ? company : null;
+  }
+
+  // The name a payout account must carry, or null until it is confirmed.
+  legalName(kind, id) {
+    const business = this.#business(kind, id);
+    if (business) return business.status === 'VERIFIED' ? business.name : null;
+    const identity = this.identities.get(`${kind}:${id}`);
+    return identity?.status === 'APPROVED' ? identity.name : null;
+  }
+
+  identityOf(kind, id) {
+    const business = this.#business(kind, id);
+    if (business) return { business: true, name: business.name, status: business.status === 'VERIFIED' ? 'APPROVED' : 'PENDING', reason: '' };
+    const identity = this.identities.get(`${kind}:${id}`);
+    return identity ? { business: false, name: identity.name, status: identity.status, reason: identity.reason } : { business: false, name: '', status: 'MISSING', reason: '' };
+  }
+
+  // Only the last four digits of the NIN are kept, enough for staff to compare with the slip.
+  submitIdentity(kind, id, { name, nin }) {
+    if (this.#business(kind, id)) throw new AppError(400, 'business', 'A business is paid into an account in its registered name');
+    const full = text(name, 80, 'Enter your name as it is on your NIN');
+    if (!namesMatch(full, full)) throw new AppError(400, 'bad_name', 'Enter your first name and surname as on your NIN');
+    const number = String(nin ?? '').replace(/\s/g, '');
+    if (!/^\d{11}$/.test(number)) throw new AppError(400, 'bad_nin', 'A NIN has 11 digits');
+    const key = `${kind}:${id}`;
+    this.identities.set(key, { name: full, last4: number.slice(-4), status: 'PENDING', reason: '', at: this.platform.now() });
+    this.banks.delete(key); // a new name needs its own account
+  }
+
+  decideIdentity(key, { approve, reason }, by) {
+    const identity = this.identities.get(key);
+    if (identity?.status !== 'PENDING') throw new AppError(409, 'bad_state', 'Nothing is waiting here');
+    const why = approve === true ? '' : text(reason, 120, 'Say why');
+    Object.assign(identity, { status: approve === true ? 'APPROVED' : 'REJECTED', reason: why, decidedAt: this.platform.now(), decidedBy: by });
+    return identity;
+  }
+
+  identityRequests() {
+    return [...this.identities.entries()].filter(([, i]) => i.status === 'PENDING').map(([key, i]) => {
+      const [kind, id] = key.split(':');
+      return { kind, id, name: i.name, last4: i.last4, at: i.at };
+    });
+  }
+
+  hasPin(kind, id) {
+    return this.pins.has(`${kind}:${id}`);
+  }
+
+  createPin(kind, id, pin) {
+    setPin(this.pins, `${kind}:${id}`, pin);
+  }
+
+  confirmPin(kind, id, pin) {
+    checkPin(this.pins, `${kind}:${id}`, pin, this.platform.now());
+  }
+
+  resetPin(kind, id) {
+    if (!this.pins.delete(`${kind}:${id}`)) throw new AppError(404, 'not_found', 'No PIN is set');
+    this.banks.delete(`${kind}:${id}`);
+  }
+
+  // Throws unless the account is in the person's own name.
+  checkAccountName(kind, id, accountName) {
+    const expected = this.legalName(kind, id);
+    if (!expected) throw new AppError(409, 'no_identity', 'Confirm your identity first');
+    if (!namesMatch(expected, accountName, { business: !!this.#business(kind, id) })) {
+      throw new AppError(400, 'name_mismatch', `The account is in the name “${accountName}”, which does not match “${expected}”. Use an account in your own name.`);
+    }
+  }
+
+  saveBank(kind, id, { recipient, payTo, accountName, bankName, last4 }) {
+    this.checkAccountName(kind, id, accountName);
+    const bank = { accountName: String(accountName), bankName: String(bankName), last4, at: this.platform.now(), ...(recipient && { recipient: String(recipient) }), ...(payTo && { payTo }) };
+    this.banks.set(`${kind}:${id}`, bank);
+    return { accountName: bank.accountName, bankName: bank.bankName, last4 };
+  }
+
+  // The saved account, if it can be paid the way payouts are made now.
+  bankOf(kind, id, gateway) {
+    const bank = this.banks.get(`${kind}:${id}`);
+    if (!bank || !(gateway ? bank.recipient : bank.payTo)) return null;
+    return { accountName: bank.accountName, bankName: bank.bankName, last4: bank.last4 };
   }
 
   // ---- online payments ----

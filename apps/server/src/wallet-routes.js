@@ -2,8 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import { AppError } from './domain.js';
 
-export async function walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, baseUrl }) {
-  if (!/^\/v1\/(wallet|admin\/wallets)(\/|$)/.test(path)) return undefined;
+export async function walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, baseUrl, documents }) {
+  if (!/^\/v1\/(wallet|admin\/wallets|admin\/identity)(\/|$)/.test(path)) return undefined;
   const route = `${req.method} ${path}`;
   const match = (pattern) => req.method === 'POST' && path.match(pattern);
   const online = () => {
@@ -11,18 +11,35 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
     return paystack;
   };
   let m;
+  // Where each person's NIN slip is filed.
+  const slip = (kind, id) => documents.latest(kind, id, kind === 'company' ? 'owner_id' : 'nin_slip');
+  const nameOf = (kind, id) => (kind === 'company' ? fleet.companies.get(id)?.contactName : kind === 'driver' ? platform.drivers.get(id)?.name : accounts.byId(id)?.name) || 'Unnamed';
 
   // ---- finance desk ----
   if (path.startsWith('/v1/admin/')) {
     const who = session(req, 'admin');
     const note = (action, kind, id, detail = '', reason = '') => fleet.audit.push({ action, kind, id, reason, detail, at: platform.now(), by: who.name });
+    if (route === 'GET /v1/admin/identity') {
+      return wallet.identityRequests().map((r) => ({ ...r, account: nameOf(r.kind, r.id), document: slip(r.kind, r.id) }));
+    }
+    if ((m = match(/^\/v1\/admin\/identity\/(rider|driver|company)\/([\w-]+)$/))) {
+      const [, kind, id] = m;
+      const identity = wallet.decideIdentity(`${kind}:${id}`, body, who.name);
+      note(`${identity.status.toLowerCase()} the identity of`, kind, id, identity.name, identity.reason);
+      return { ok: true };
+    }
+    if ((m = match(/^\/v1\/admin\/wallets\/(rider|driver|company)\/([\w-]+)\/reset-pin$/))) {
+      wallet.resetPin(m[1], m[2]);
+      note('reset the wallet PIN of', m[1], m[2]);
+      return { ok: true };
+    }
     if (route === 'GET /v1/admin/wallets') {
       const board = wallet.board((kind, id) => {
         const company = kind === 'company' ? fleet.companies.get(id) : null;
         const account = kind === 'rider' ? accounts.byId(id) : accounts.forSubject(kind, id);
         const name = company ? (company.type === 'private_owner' ? `${company.contactName} (car owner)` : company.name)
           : kind === 'driver' ? platform.drivers.get(id)?.name : account?.name;
-        return { name: name || 'Unnamed', phone: company?.phone ?? account?.phone ?? null };
+        return { name: name || 'Unnamed', phone: company?.phone ?? account?.phone ?? null, hasPin: wallet.hasPin(kind, id) };
       });
       return { ...board, gateway: paystack ? { test: paystack.test } : null };
     }
@@ -76,7 +93,11 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
   if (who.role === 'company' && !['owner', 'manager'].includes(who.staffRole)) throw new AppError(403, 'forbidden', 'Your role cannot see the wallet');
   const canMove = who.role !== 'company' || who.staffRole === 'owner';
   if (route === 'GET /v1/wallet') {
-    return { ...wallet.statement(who.role, who.id), canMove, gateway: paystack ? { test: paystack.test } : null };
+    return {
+      ...wallet.statement(who.role, who.id), canMove, gateway: paystack ? { test: paystack.test } : null,
+      identity: { ...wallet.identityOf(who.role, who.id), hasDocument: !!slip(who.role, who.id), documentType: who.role === 'company' ? 'owner_id' : 'nin_slip' },
+      hasPin: wallet.hasPin(who.role, who.id), bank: wallet.bankOf(who.role, who.id, !!paystack),
+    };
   }
   if (!canMove) throw new AppError(403, 'forbidden', 'Only the owner can move money');
 
@@ -89,28 +110,55 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
     const email = String(body.email ?? '').trim().slice(0, 120);
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new AppError(400, 'bad_email', 'Enter an email address for your receipt');
     const reference = `jn-${randomUUID()}`;
+    const channel = ['card', 'bank_transfer', 'ussd', 'bank'].includes(body.channel) ? body.channel : undefined;
     wallet.startCheckout(who.role, who.id, { amountKobo: body.amountKobo, reference });
     save();
     // Paystack sends the person back to the page they came from, with the reference added.
     const page = who.role === 'company' ? 'company' : who.role;
-    const started = await gateway.start({ email, amountKobo: body.amountKobo, reference, callbackUrl: `${baseUrl}/${page}` });
+    const started = await gateway.start({ email, amountKobo: body.amountKobo, reference, callbackUrl: `${baseUrl}/${page}`, channel });
     if (!String(started.authorization_url).startsWith('https://')) throw new AppError(502, 'gateway', 'Paystack sent an unexpected reply');
     return { url: started.authorization_url, reference };
   }
   if (route === 'POST /v1/wallet/verify') {
     const reference = String(body.reference ?? '');
-    wallet.checkoutOf(who.role, who.id, reference); // only your own payment
-    return { status: wallet.settleCheckout(reference, await online().verify(reference)) };
+    const { amountKobo } = wallet.checkoutOf(who.role, who.id, reference); // only your own payment
+    return { status: wallet.settleCheckout(reference, await online().verify(reference)), amountKobo, reference };
   }
   if (route === 'GET /v1/wallet/banks') return online().banks();
-  if (route === 'POST /v1/wallet/bank') {
+  if (route === 'POST /v1/wallet/identity') {
+    if (!slip(who.role, who.id)) throw new AppError(409, 'no_document', 'Upload your NIN slip first');
+    wallet.submitIdentity(who.role, who.id, body);
+    return { ok: true };
+  }
+  if (route === 'POST /v1/wallet/pin') {
+    wallet.createPin(who.role, who.id, body.pin);
+    return { ok: true };
+  }
+  // The bank says whose account it is. Nothing is saved until the person agrees.
+  const resolve = async () => {
     const gateway = online();
     const accountNumber = String(body.accountNumber ?? '').trim();
     if (!/^\d{10}$/.test(accountNumber)) throw new AppError(400, 'bad_account', 'Account numbers have 10 digits');
     const bank = (await gateway.banks()).find((b) => b.code === String(body.bankCode));
     if (!bank) throw new AppError(400, 'bad_bank', 'Choose your bank');
     const { account_name: accountName } = await gateway.resolve(accountNumber, bank.code);
-    const { recipient_code: recipient } = await gateway.recipient({ name: accountName, accountNumber, bankCode: bank.code });
+    wallet.checkAccountName(who.role, who.id, accountName);
+    return { accountNumber, bank, accountName };
+  };
+  if (route === 'POST /v1/wallet/bank/resolve') return { accountName: (await resolve()).accountName };
+  if (route === 'POST /v1/wallet/bank') {
+    // Changing where money goes needs the PIN.
+    wallet.confirmPin(who.role, who.id, body.pin);
+    if (!paystack) {
+      // Finance pays by hand and checks the name again at the bank.
+      const accountName = String(body.accountName ?? '').trim().slice(0, 60);
+      const bankName = String(body.bankName ?? '').trim().slice(0, 40);
+      const accountNumber = String(body.accountNumber ?? '').trim();
+      if (!bankName || !/^\d{10}$/.test(accountNumber)) throw new AppError(400, 'bad_account', 'Enter your bank and 10-digit account number');
+      return wallet.saveBank(who.role, who.id, { accountName, bankName, last4: accountNumber.slice(-4), payTo: `${accountName} · ${bankName} ${accountNumber}` });
+    }
+    const { accountNumber, bank, accountName } = await resolve();
+    const { recipient_code: recipient } = await paystack.recipient({ name: accountName, accountNumber, bankCode: bank.code });
     // Paystack keeps the account number. We keep its code and the last four digits.
     return wallet.saveBank(who.role, who.id, { recipient, accountName, bankName: bank.name, last4: accountNumber.slice(-4) });
   }

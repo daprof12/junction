@@ -351,7 +351,7 @@ export function createApp({
       if (req.actor) for (const entry of fleet.audit.slice(from)) entry.by ??= req.actor;
       return result;
     };
-    const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, baseUrl: publicUrl || `http://${req.headers.host}` });
+    const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
     let mark = fleet.audit.length;
     const team = await signed(mark, managedRoutes({ req, path, body, managed, session, tokenFor }));

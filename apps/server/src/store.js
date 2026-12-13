@@ -23,7 +23,7 @@ const FIELDS = {
   hub: ['events', 'seq'],
   managed: ['agreements', 'vendors', 'policies', 'claims', 'jobs', 'bills', 'reports', 'payouts', 'receipts'],
   staff: ['members', 'suspensions'],
-  wallet: ['entries', 'settings', 'banks'],
+  wallet: ['entries', 'settings', 'banks', 'identities', 'pins'],
 };
 // Companies managed here. Connected partners and their secrets come from configuration.
 const COMPANIES = 'managed_companies';

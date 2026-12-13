@@ -23,7 +23,7 @@ export function areaFor(method, path) {
   const rest = path.replace(/^\/v1\/admin\//, '');
   const write = method !== 'GET';
   if (/^(me|overview|live)$/.test(rest)) return null;
-  if (/^(review|documents)(\/|$)/.test(rest)) return 'verify';
+  if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
   if (/^(incidents|disputes|trips)(\/|$)/.test(rest)) return 'safety';
   if (rest.startsWith('users')) return write ? 'suspend' : 'users';
   if (rest.startsWith('staff')) return 'staff';

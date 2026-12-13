@@ -183,7 +183,15 @@ flowchart TD
 
 ## Wallets and commission (implemented)
 
-Passengers, drivers, companies and private car owners each have a wallet. Money is added by bank transfer: the person enters the reference and it counts only after finance confirms it. A withdrawal is held back from the balance when asked for, and finance pays it by bank and records the reference, or turns it down.
+Passengers, drivers, companies and private car owners each have a wallet. The wallet page has two buttons, **Add money** and **Withdraw**, each opening a step-by-step pop-up, and a history that can be searched and filtered by type, direction and period.
+
+**Add money:** amount → method (card, bank transfer, USSD or bank account through Paystack, or a manual transfer to our account) → check → pay → receipt. A manual transfer counts only after finance confirms its reference.
+
+**Withdraw:** confirm identity → create a 4-digit PIN → add bank account → amount → confirm with PIN → receipt. The amount is held at once; finance pays it or turns it down.
+
+- **Identity:** the person gives the name and NIN and uploads the slip. Staff with verification rights compare them before any payout. Only the last four digits of the NIN are stored. A business is matched against its verified company name.
+- **Name match:** the account name from the bank must agree with the verified name. Order and a missing middle name are allowed; a person needs at least two matching names. Without Paystack the person types the account name, so finance must check it at the bank.
+- **PIN:** needed to save or change the account and to withdraw. Five wrong tries lock it for 30 minutes. Finance can reset it, which also removes the saved account.
 
 Passengers can pay by wallet. The booking is refused if the free balance is too low, and the fare is held while the ride is on.
 
@@ -197,7 +205,7 @@ On a wallet ride the driver is credited the fare less our commission and any com
 
 Finance can also set a debt limit for drivers and the bank account people pay into.
 
-This is a ledger of records only. Holding customer balances or moving money in Nigeria needs a licensed payment provider and legal advice. Withdrawal requests store the payee bank details as entered; these need encrypting before real use.
+This is a ledger of records only. Holding customer balances or moving money in Nigeria needs a licensed payment provider and legal advice. Without Paystack, the full account number is stored for finance to pay; it needs encrypting before real use.
 
 ## Assigning a driver by hand (implemented)
 
@@ -211,6 +219,6 @@ Each company has an Orders tab showing trips its drivers made while holding its 
 
 **Money in:** the person enters an amount and email and pays on Paystack. The wallet is credited only after the server asks Paystack and the status, amount and currency match. Notifications are signature-checked and then confirmed the same way.
 
-**Money out:** the person confirms a bank account (the bank returns the account name). Only Paystack's recipient code and the last four digits are stored. Finance presses **Pay with Paystack**. If Paystack does not answer, the withdrawal stays on hold until checked, so it is not sent twice. A failed transfer returns to the queue; one the bank sends back is credited to the wallet.
+**Money out:** the person confirms a bank account (the bank returns the account name, which must match the name on their NIN). Only Paystack's recipient code and the last four digits are stored. Finance presses **Pay with Paystack**. If Paystack does not answer, the withdrawal stays on hold until checked, so it is not sent twice. A failed transfer returns to the queue; one the bank sends back is credited to the wallet.
 
-**Still to do:** run it with a real test key; confirm webhook event names and the signature against Paystack's documentation (their site blocked automated reading); decide who bears Paystack's fees (today the wallet is credited the full amount and we bear them); add a second confirmation before a payout to a newly changed bank account.
+**Still to do:** run it with a real test key; confirm webhook event names and the signature against Paystack's documentation (their site blocked automated reading); decide who bears Paystack's fees (today the wallet is credited the full amount and we bear them); add a waiting period or a one-time code before a payout to a newly changed bank account; check NIN and name with an approved verification provider instead of by eye.

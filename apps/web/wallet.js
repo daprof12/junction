@@ -2,120 +2,311 @@
 import { api, button, card, el, empty, h2, naira, p, row } from '/common.js';
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric' });
-const STATUS = { PENDING: 'waiting for confirmation', REQUESTED: 'waiting to be paid', SENDING: 'on its way', REJECTED: 'not accepted', PAID: 'paid' };
+const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
+const STATUS = { PENDING: 'Waiting for confirmation', REQUESTED: 'Waiting to be paid', SENDING: 'On its way', REJECTED: 'Not accepted', PAID: 'Paid', DONE: 'Successful' };
 const QUICK = [1000, 2000, 5000, 10000];
+const METHODS = [['card', 'Debit card'], ['bank_transfer', 'Bank transfer'], ['ussd', 'USSD code'], ['bank', 'Pay from bank account']];
+const signed = (kobo) => `${kobo < 0 ? '−' : '+'} ${naira(Math.abs(kobo))}`;
 const input = (label, props = {}) => {
   const node = el('input', { placeholder: label, ...props });
   node.setAttribute('aria-label', label);
   return node;
 };
-const kobo = (node) => Math.round(Number(node.value) * 100);
-const fold = (title, ...children) => el('details', { className: 'card' }, el('summary', { textContent: title }), ...children.filter(Boolean));
+const select = (label, pairs) => {
+  const node = el('select', {}, ...pairs.map(([value, textContent]) => el('option', { value, textContent })));
+  node.setAttribute('aria-label', label);
+  return node;
+};
+const toKobo = (node) => Math.round(Number(node.value) * 100);
+const pinInput = (label) => input(label, { type: 'password', inputMode: 'numeric', maxLength: 4, autocomplete: 'off' });
 
 // Paystack sends people back with ?reference=… on the address. Read it once and tidy the address.
 let returned = new URLSearchParams(location.search).get('reference');
 export const cameBack = !!returned?.startsWith('jn-');
 if (cameBack) history.replaceState(null, '', location.pathname);
-let notice = '';
 
-async function checkPayment(token, reference) {
-  const { status } = await api('/v1/wallet/verify', { method: 'POST', token, body: { reference } });
-  notice = status === 'paid' ? 'Payment received. Your wallet is updated.'
-    : status === 'mismatch' ? 'The amount paid does not match. Contact support.' : 'That payment has not gone through.';
+// ---- the pop-up ----
+// One dialog for every flow. It lives outside the page, so a page refresh does not close it.
+function modal(title, onClose) {
+  document.querySelector('dialog.modal')?.remove();
+  const heading = el('h2', { textContent: title });
+  const body = el('div', { className: 'flow' });
+  const error = el('p', { className: 'error', role: 'alert' });
+  const close = el('button', { type: 'button', className: 'x', textContent: '✕' });
+  close.setAttribute('aria-label', 'Close');
+  const dialog = el('dialog', { className: 'modal' }, el('div', { className: 'head' }, heading, close), body, error);
+  dialog.setAttribute('aria-label', title);
+  close.onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    onClose?.();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return {
+    show(step, ...nodes) {
+      heading.textContent = step;
+      error.textContent = '';
+      body.replaceChildren(...nodes.filter(Boolean));
+      body.querySelector('input:not([type=file]), select')?.focus();
+    },
+    // A button whose errors show inside the pop-up.
+    act(text, action, className = '') {
+      return button(text, async () => {
+        error.textContent = '';
+        try { await action(); } catch (e) { error.textContent = e.message; }
+      }, className);
+    },
+    close: () => dialog.close(),
+  };
 }
 
-export async function walletCard(token, redraw) {
-  if (cameBack && returned) {
-    const reference = returned;
-    returned = null;
-    await checkPayment(token, reference).catch((e) => (notice = e.message));
+function receipt(box, title, lines, done = 'Done') {
+  box.show(title, ...lines.filter(([, value]) => value).map(([label, value]) => row(label, value)), box.act(done, () => box.close(), 'primary'));
+}
+
+// ---- add money ----
+function addMoney(w, post, redraw) {
+  const box = modal('Add money', redraw);
+  let value = w.balanceKobo < 0 ? Math.ceil(-w.balanceKobo / 100) : '';
+
+  function amountStep() {
+    const amount = input('Amount in naira', { type: 'number', min: 100, step: 100, value });
+    box.show('How much?', el('div', { className: 'quick' }, ...QUICK.map((n) => box.act(naira(n * 100), () => { amount.value = n; }, 'compact'))), amount,
+      box.act('Continue', () => {
+        if (!(Number(amount.value) >= 100)) throw new Error('Enter at least ₦100');
+        value = Number(amount.value);
+        methodStep();
+      }, 'primary'));
   }
+
+  function methodStep() {
+    box.show('How do you want to pay?', p(`Adding ${naira(value * 100)}`, 'muted'),
+      ...(w.gateway ? METHODS.map(([id, label]) => box.act(label, () => reviewStep(id, label))) : []),
+      box.act(w.gateway ? 'Transfer to our account myself' : 'Bank transfer', transferStep),
+      box.act('Back', amountStep, 'link'));
+  }
+
+  function reviewStep(channel, label) {
+    const email = input('Email for your receipt', { type: 'email', autocomplete: 'email', maxLength: 120, value: localStorage.getItem('receiptEmail') ?? '' });
+    box.show('Check and pay', w.gateway.test ? p('Test mode: no real money is charged.', 'warn') : null,
+      row('Amount', naira(value * 100)), row('Method', label), row('Fee', 'Free'), email,
+      p('You will finish on Paystack’s secure page, then come back here.', 'muted'),
+      box.act(`Pay ${naira(value * 100)}`, async () => {
+        const { url } = await post('checkout', { amountKobo: value * 100, email: email.value, channel });
+        localStorage.setItem('receiptEmail', email.value);
+        location.assign(url);
+      }, 'primary'), box.act('Back', methodStep, 'link'));
+  }
+
+  function transferStep() {
+    const ref = input('Reference on your bank transfer', { maxLength: 40 });
+    box.show('Bank transfer',
+      p(w.payInto ? `1. Send ${naira(value * 100)} to ${w.payInto}.` : `1. Send ${naira(value * 100)} to Junction’s account.`, 'muted'),
+      p('2. Enter the reference from your transfer. We add the money once we see it.', 'muted'), ref,
+      box.act('I have sent it', async () => {
+        await post('topup', { amountKobo: value * 100, ref: ref.value });
+        receipt(box, 'Waiting for confirmation', [['Amount', naira(value * 100)], ['Reference', ref.value]]);
+      }, 'primary'), box.act('Back', methodStep, 'link'));
+  }
+
+  amountStep();
+}
+
+// ---- withdraw ----
+// Identity, then PIN, then bank account, then amount, then confirm.
+function withdraw(token, post, redraw) {
+  const box = modal('Withdraw', redraw);
+  const load = () => api('/v1/wallet', { token });
+
+  async function next() {
+    const w = await load();
+    if (w.identity.status !== 'APPROVED') return identityStep(w);
+    if (!w.hasPin) return pinStep();
+    if (!w.bank) return bankStep(w);
+    return amountStep(w);
+  }
+
+  function identityStep(w) {
+    const { identity } = w;
+    if (identity.business) return box.show('Business not verified yet', p('Withdrawals open once your company is verified.', 'muted'));
+    if (identity.status === 'PENDING') {
+      return box.show('Checking your name', p(`We are comparing “${identity.name}” with your NIN slip. This is done by a person, so it is not instant.`, 'muted'), box.act('Close', () => box.close(), 'primary'));
+    }
+    const name = input('Full name exactly as on your NIN', { maxLength: 80, autocomplete: 'name' });
+    const nin = input('NIN (11 digits)', { inputMode: 'numeric', maxLength: 11, autocomplete: 'off' });
+    const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,application/pdf' });
+    file.setAttribute('aria-label', 'Photo or PDF of your NIN slip');
+    box.show('Confirm your identity',
+      identity.status === 'REJECTED' ? p(`Not accepted: ${identity.reason}`, 'warn') : null,
+      p('Money is only paid to a bank account in the name on your NIN.', 'muted'), name, nin,
+      p(w.identity.hasDocument ? 'Your NIN slip is on file. Add a new one only if it has changed.' : 'Add a photo or PDF of your NIN slip.', 'muted'), file,
+      box.act('Send for checking', async () => {
+        if (file.files[0]) {
+          const res = await fetch(`/v1/documents?type=${identity.documentType}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: file.files[0] });
+          if (!res.ok) throw new Error((await res.json()).error.message);
+        }
+        await post('identity', { name: name.value, nin: nin.value });
+        await next();
+      }, 'primary'),
+      p('We keep only the last four digits of your NIN.', 'muted'));
+  }
+
+  function pinStep() {
+    const first = pinInput('New 4-digit PIN');
+    const again = pinInput('Type it again');
+    box.show('Create your wallet PIN', p('You will enter it every time money leaves your wallet.', 'muted'), first, again,
+      box.act('Save PIN', async () => {
+        if (first.value !== again.value) throw new Error('The two PINs are different');
+        await post('pin', { pin: first.value });
+        await next();
+      }, 'primary'));
+  }
+
+  async function bankStep(w) {
+    const number = input('10-digit account number', { inputMode: 'numeric', maxLength: 10, autocomplete: 'off' });
+    const pin = pinInput('Wallet PIN');
+    const hint = p(`The account must be in the name “${w.identity.name}”.`, 'muted');
+    if (!w.gateway) {
+      const accountName = input('Name on the account', { maxLength: 60 });
+      const bankName = input('Bank', { maxLength: 40 });
+      return box.show('Your bank account', hint, bankName, number, accountName, pin, box.act('Save account', async () => {
+        await post('bank', { bankName: bankName.value, accountNumber: number.value, accountName: accountName.value, pin: pin.value });
+        await next();
+      }, 'primary'));
+    }
+    const banks = await api('/v1/wallet/banks', { token });
+    const bank = select('Your bank', [['', 'Choose your bank'], ...banks.map((b) => [b.code, b.name])]);
+    box.show('Your bank account', hint, bank, number, box.act('Check account', async () => {
+      const found = await post('bank/resolve', { bankCode: bank.value, accountNumber: number.value });
+      box.show('Is this your account?', row('Name', found.accountName), row('Bank', bank.selectedOptions[0].textContent), row('Account', number.value), pin,
+        box.act('Yes, save it', async () => {
+          await post('bank', { bankCode: bank.value, accountNumber: number.value, pin: pin.value });
+          await next();
+        }, 'primary'), box.act('No, change it', () => bankStep(w), 'link'));
+    }, 'primary'));
+  }
+
+  function amountStep(w, typed = '') {
+    const amount = input('Amount in naira', { type: 'number', min: 100, step: 100, value: typed });
+    box.show('How much?', row('Available', naira(Math.max(0, w.availableKobo))), amount,
+      box.act('Withdraw all', () => { amount.value = Math.max(0, w.availableKobo) / 100; }, 'link'),
+      row(`${w.bank.bankName} ····${w.bank.last4}`, w.bank.accountName), box.act('Use a different account', () => bankStep(w), 'link'),
+      box.act('Continue', () => {
+        const value = toKobo(amount);
+        if (!(value >= 10_000)) throw new Error('Enter at least ₦100');
+        if (value > w.availableKobo) throw new Error('That is more than you can withdraw');
+        confirmStep(w, value, amount.value);
+      }, 'primary'));
+  }
+
+  function confirmStep(w, value, typed) {
+    const pin = pinInput('Wallet PIN');
+    box.show('Confirm withdrawal', row('Amount', naira(value)), row('Fee', 'Free'), row('You receive', naira(value)),
+      row('To', `${w.bank.accountName}`), row('Bank', `${w.bank.bankName} ····${w.bank.last4}`), pin,
+      box.act('Confirm', async () => {
+        await post('withdraw', { amountKobo: value, pin: pin.value });
+        receipt(box, 'Request received', [['Amount', naira(value)], ['To', `${w.bank.bankName} ····${w.bank.last4}`], ['Status', STATUS.REQUESTED]]);
+      }, 'primary'), box.act('Back', () => amountStep(w, typed), 'link'));
+  }
+
+  box.show('Withdraw', p('Loading…', 'muted'));
+  next().catch((e) => box.show('Withdraw', p(e.message, 'warn')));
+}
+
+// What happened to a payment the person has just come back from.
+async function showResult(token, reference, redraw) {
+  const box = modal('Payment', redraw);
+  box.show('Checking your payment', p('One moment…', 'muted'));
+  try {
+    const r = await api('/v1/wallet/verify', { method: 'POST', token, body: { reference } });
+    const title = r.status === 'paid' ? 'Payment successful' : r.status === 'mismatch' ? 'Amount does not match' : 'Payment not completed';
+    receipt(box, title, [['Amount', naira(r.amountKobo)], ['Reference', r.reference], ['Status', r.status === 'paid' ? STATUS.DONE : r.status === 'mismatch' ? 'Contact support' : 'Not paid yet']]);
+  } catch (e) {
+    box.show('Could not check', p(e.message, 'warn'), box.act('Close', () => box.close(), 'primary'));
+  }
+}
+
+// ---- the page ----
+export async function walletCard(token, redraw) {
   const w = await api('/v1/wallet', { token });
   const post = (path, body) => api(`/v1/wallet/${path}`, { method: 'POST', token, body });
-  const send = async (path, body) => {
-    await post(path, body);
-    await redraw();
-  };
+  if (cameBack && returned) {
+    showResult(token, returned, redraw);
+    returned = null;
+  }
   const owes = w.balanceKobo < 0;
-  const message = notice;
-  notice = '';
 
   const summary = card(h2('Wallet'), el('div', { className: 'money', textContent: naira(Math.abs(w.balanceKobo)) }),
     p(owes ? 'You owe Junction. Add money to clear it.' : 'Your balance.', owes ? 'warn' : 'muted'),
-    message ? Object.assign(p(message), { role: 'status' }) : null,
     w.availableKobo !== w.balanceKobo ? p(`${naira(Math.max(0, w.availableKobo))} free to use. The rest is held for your ride.`, 'muted') : null,
     w.limitKobo ? p(`You can go online while you owe no more than ${naira(w.limitKobo)}.`, 'muted') : null,
-    w.companyFeeBps ? p(`Junction keeps ${w.companyFeeBps / 100}% of what you earn from drivers. Cars we manage pay the management fee instead.`, 'muted') : null);
+    w.companyFeeBps ? p(`Junction keeps ${w.companyFeeBps / 100}% of what you earn from drivers. Cars we manage pay the management fee instead.`, 'muted') : null,
+    w.canMove ? el('div', { className: 'actions' },
+      button('Add money', () => addMoney(w, post, redraw), 'primary'),
+      button('Withdraw', () => withdraw(token, post, redraw))) : null);
 
   return el('div', { className: 'wallet' }, summary,
     ...w.unfinished.map((u) => card(row('Payment not finished', naira(u.amountKobo)),
-      button('Check payment', async () => { await checkPayment(token, u.reference); await redraw(); }))),
-    w.canMove ? addMoney(w, post, send, owes) : null,
-    w.canMove && w.availableKobo > 0 ? withdraw(w, token, post, send) : null,
-    historyCard(w, send));
+      button('Check payment', () => showResult(token, u.reference, redraw)))),
+    historyCard(w, post, redraw));
 }
 
-function addMoney(w, post, send, owes) {
-  const amount = input('Amount in naira', { type: 'number', min: 100, step: 100, value: owes ? Math.ceil(-w.balanceKobo / 100) : '' });
-  const ref = input('Reference on your bank transfer', { maxLength: 40 });
-  const byTransfer = [
-    p(w.payInto ? `Send the money by bank transfer to ${w.payInto}, then tell us here.` : 'Send the money to Junction by bank transfer, then tell us here.', 'muted'),
-    ref, button('I have sent it', () => send('topup', { amountKobo: kobo(amount), ref: ref.value }), w.gateway ? '' : 'primary')];
-  if (!w.gateway) return fold('Add money', amount, ...byTransfer);
+const TYPES = [['', 'All types'], ['topup payment', 'Money added'], ['withdrawal', 'Withdrawals'], ['fare', 'Trip fares'], ['fee', 'Commission'], ['share managed', 'Earnings from cars'], ['adjustment', 'Corrections']];
+const PERIODS = [['', 'Any time'], ['7', 'Last 7 days'], ['30', 'Last 30 days'], ['90', 'Last 90 days']];
+// Kept while the page is open, so a refresh does not undo what someone typed.
+const filter = { text: '', type: '', way: '', days: '' };
 
-  const email = input('Email for your receipt', { type: 'email', autocomplete: 'email', maxLength: 120, value: localStorage.getItem('receiptEmail') ?? '' });
-  return fold('Add money',
-    w.gateway.test ? p('Test mode: no real money is charged.', 'warn') : null,
-    el('div', { className: 'quick' }, ...QUICK.map((n) => button(naira(n * 100), () => { amount.value = n; }, 'compact'))),
-    amount, email,
-    button('Pay with Paystack', async () => {
-      const { url } = await post('checkout', { amountKobo: kobo(amount), email: email.value });
-      localStorage.setItem('receiptEmail', email.value);
-      location.assign(url);
-    }, 'primary'),
-    el('details', {}, el('summary', { textContent: 'Pay by bank transfer instead' }), ...byTransfer));
-}
-
-function withdraw(w, token, post, send) {
-  const amount = input('Amount to withdraw in naira', { type: 'number', min: 0, step: 100 });
-  if (!w.gateway) {
-    const payTo = input('Bank, account number and account name', { maxLength: 80 });
-    return fold('Withdraw', amount, payTo, button('Ask to withdraw', () => send('withdraw', { amountKobo: kobo(amount), payTo: payTo.value }), 'primary'));
-  }
-
-  const bankBox = el('div');
-  const chooseBank = async () => {
-    const banks = await api('/v1/wallet/banks', { token });
-    const bank = el('select', {}, el('option', { value: '', textContent: 'Choose your bank' }), ...banks.map((b) => el('option', { value: b.code, textContent: b.name })));
-    bank.setAttribute('aria-label', 'Your bank');
-    const number = input('10-digit account number', { inputMode: 'numeric', maxLength: 10, autocomplete: 'off' });
-    bankBox.replaceChildren(bank, number, button('Confirm account', () => send('bank', { bankCode: bank.value, accountNumber: number.value })));
-  };
-  if (w.bank) {
-    bankBox.replaceChildren(row(`${w.bank.bankName} ····${w.bank.last4}`, w.bank.accountName), button('Use a different account', chooseBank));
-  }
-  const node = fold('Withdraw', amount, bankBox,
-    w.bank ? button('Ask to withdraw', () => send('withdraw', { amountKobo: kobo(amount) }), 'primary') : null);
-  // The bank list is only fetched once someone opens this.
-  if (!w.bank) node.addEventListener('toggle', () => node.open && !bankBox.firstChild && chooseBank().catch((e) => bankBox.replaceChildren(p(e.message, 'error'))));
-  return node;
-}
-
-function historyCard(w, send) {
+function historyCard(w, post, redraw) {
+  if (!w.lines.length) return card(h2('History'), empty('Nothing yet. Money in and out shows here.'));
+  const search = input('Search by description, amount or reference', { type: 'search', value: filter.text, maxLength: 40 });
+  const type = select('Type', TYPES);
+  const way = select('Direction', [['', 'In and out'], ['in', 'Money in'], ['out', 'Money out']]);
+  const days = select('Period', PERIODS);
+  Object.assign(type, { value: filter.type });
+  Object.assign(way, { value: filter.way });
+  Object.assign(days, { value: filter.days });
+  const count = el('p', { className: 'muted', role: 'status' });
   const list = el('div');
-  let shown = 0;
-  const line = (l) => {
-    const waiting = ['PENDING', 'REQUESTED'].includes(l.status);
-    return el('div', { className: 'entry' },
-      row(l.note, `${l.amountKobo < 0 ? '−' : '+'}\u00a0${naira(Math.abs(l.amountKobo))}`),
-      p([day(l.at), STATUS[l.status], l.type === 'topup' || l.type === 'withdrawal' ? l.ref : ''].filter(Boolean).join(' · '), 'muted'),
-      waiting && w.canMove ? button('Cancel request', () => send('cancel', { id: l.id }), 'compact') : null);
+  let shown = 10;
+
+  const found = () => {
+    const words = filter.text.trim().toLowerCase();
+    return w.lines.filter((l) => (!filter.type || filter.type.split(' ').includes(l.type))
+      && (!filter.way || (filter.way === 'in') === l.amountKobo > 0)
+      && (!filter.days || l.at >= Date.now() - filter.days * 86_400_000)
+      && (!words || [l.note, l.ref, String(Math.abs(l.amountKobo) / 100), naira(Math.abs(l.amountKobo)), STATUS[l.status], day(l.at)].join(' ').toLowerCase().includes(words)));
   };
-  const more = button('Show more', () => {
-    list.append(...w.lines.slice(shown, shown + 10).map(line));
-    shown += 10;
-    more.hidden = shown >= w.lines.length;
-  });
-  more.click();
-  return card(h2('History'), ...(w.lines.length ? [list, more] : [empty('Nothing yet. Money in and out shows here.')]));
+
+  const open = (l) => {
+    const box = modal('Transaction', redraw);
+    const waiting = ['PENDING', 'REQUESTED'].includes(l.status);
+    box.show(l.note, el('div', { className: 'money', textContent: signed(l.amountKobo) }), row('Date', when(l.at)),
+      row('Status', STATUS[l.status] ?? STATUS.DONE), l.ref ? row('Reference', l.ref) : null,
+      waiting && w.canMove ? box.act('Cancel request', async () => { await post('cancel', { id: l.id }); box.close(); }, 'danger') : null,
+      box.act('Close', () => box.close(), 'primary'));
+  };
+
+  const line = (l) => {
+    const node = el('button', { type: 'button', className: 'entry', onclick: () => open(l) },
+      row(l.note, signed(l.amountKobo)), el('span', { className: 'muted', textContent: [day(l.at), l.status && l.status !== 'DONE' ? STATUS[l.status] : ''].filter(Boolean).join(' · ') }));
+    return node;
+  };
+
+  const more = button('Show more', () => { shown += 10; draw(); });
+  function draw() {
+    const lines = found();
+    count.textContent = `${lines.length} ${lines.length === 1 ? 'transaction' : 'transactions'}`;
+    list.replaceChildren(...(lines.length ? lines.slice(0, shown).map(line) : [empty('Nothing matches. Try another search or filter.')]));
+    more.hidden = shown >= lines.length;
+  }
+  const change = () => {
+    Object.assign(filter, { text: search.value, type: type.value, way: way.value, days: days.value });
+    shown = 10;
+    draw();
+  };
+  search.oninput = change;
+  for (const node of [type, way, days]) node.onchange = change;
+  draw();
+  return card(h2('History'), search, el('div', { className: 'filters' }, type, way, days), count, list, more);
 }

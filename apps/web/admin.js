@@ -108,6 +108,17 @@ function documentCard(doc) {
     button('Approve document', () => decide(true), 'primary'), reason, button('Reject document', () => decide(false), 'danger'));
 }
 
+function identityCard(x) {
+  const box = el('div');
+  const reason = el('input', { maxLength: 120, placeholder: 'Reason if rejecting' });
+  reason.setAttribute('aria-label', `Reason for rejecting the identity of ${x.name}`);
+  const decide = (approve) => post(`/v1/admin/identity/${x.kind}/${x.id}`, { approve, reason: reason.value });
+  return card(h2(x.name), p(`${x.kind} · account name “${x.account}” · NIN ends ${x.last4}`, 'muted'),
+    p('Approve only if this name and number are on the NIN slip.', 'muted'),
+    x.document ? button('Open NIN slip', () => view({ ...x.document, owner: x.name }, box)) : p('No NIN slip on file.', 'warn'), box,
+    x.document ? button('Name matches the slip', () => decide(true), 'primary') : null, reason, button('Reject name', () => decide(false), 'danger'));
+}
+
 function alertCard(i) {
   return card(
     p(`${i.driverName ?? 'Rider'} · raised by ${i.raisedBy} · ${new Date(i.at).toLocaleString('en-NG')} · ${i.reason ? `${i.reason} · ` : ''}${i.status.toLowerCase()}`, 'warn'),
@@ -127,9 +138,9 @@ function disputeCard(x) {
 }
 
 async function load() {
-  const [d, { counts: c }] = await Promise.all([api('/v1/admin/overview', { token }), api('/v1/admin/live', { token })]);
+  const [d, { counts: c }, identities] = await Promise.all([api('/v1/admin/overview', { token }), api('/v1/admin/live', { token }), may('verify') ? api('/v1/admin/identity', { token }) : []]);
   const alerts = d.incidents.filter((i) => i.status !== 'RESOLVED');
-  render(JSON.stringify([d, c]), () => [
+  render(JSON.stringify([d, c, identities]), () => [
     el('h2', { className: 'group', textContent: 'Right now' }),
     stats([
       ['Active SOS', alerts.length, alerts.length > 0], ['Drivers online', c.online], ['Free drivers', c.free],
@@ -142,6 +153,7 @@ async function load() {
       may('verify') && panel('Documents to review', d.documents.map(documentCard), 'Nothing to review. Licences, papers and photos arrive here.'),
       may('verify') && panel('Companies to verify', d.companies.map((x) => reviewCard('company', x.id, x.name, [x.type === 'private_owner' ? 'Private car owner' : `${x.type} · CAC ${x.regNo}`, `${x.contactName} · ${x.phone}`])), 'No company is waiting.'),
       may('verify') && panel('Drivers to verify', d.drivers.map((x) => reviewCard('driver', x.id, x.name, [`Licence ${x.licenceNo || 'missing'} · NIN ends ${x.ninLast4 || '—'}`, x.plate ? `Vehicle ${x.plate}` : 'No vehicle yet', ...x.offers.map((o) => `Applied for ${o}`)], signUpRows(x.signUp))), 'No driver is waiting.'),
+      may('verify') && panel('Identity for withdrawals', identities.map(identityCard), 'No one is waiting to confirm a name.'),
       may('safety') && panel('Trip reports', d.disputes.map(disputeCard), 'No open reports about fares or behaviour.'),
       may('safety') && panel('Support requests', d.tickets.map((t) => ticketCard(t, () => token, load, true)), 'No support requests.')),
   ]);

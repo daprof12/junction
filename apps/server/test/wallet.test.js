@@ -3,10 +3,19 @@ import assert from 'node:assert/strict';
 import { Platform } from '../src/platform.js';
 import { Fleet } from '../src/fleet.js';
 import { Wallet } from '../src/wallet.js';
+import { namesMatch } from '../src/identity.js';
 import { demoPartners } from '../src/demo.js';
 
 const pickup = { lat: 9.079, lng: 7.47 };
 const dropoff = { lat: 9.0, lng: 7.27 };
+
+// Identity checked, PIN chosen and a bank account saved, ready to withdraw.
+function ready(wallet, kind, id, name = 'Ada Obi') {
+  wallet.submitIdentity(kind, id, { name, nin: '12345678901' });
+  wallet.decideIdentity(`${kind}:${id}`, { approve: true }, 'Vera');
+  wallet.createPin(kind, id, '4826');
+  wallet.saveBank(kind, id, { accountName: name, bankName: 'GTB', last4: '0001', payTo: `${name} · GTB 0000000001` });
+}
 
 function setup() {
   let now = Date.parse('2026-12-14T10:00:00Z');
@@ -61,11 +70,13 @@ test('a driver over the debt limit cannot go online until some is paid', () => {
 test('a withdrawal cannot exceed the balance and is paid once', () => {
   const { wallet, driver } = setup();
   const d = driver('W-3');
-  assert.throws(() => wallet.withdraw('driver', d.id, { amountKobo: 100, payTo: 'GTB 0001' }), { code: 'insufficient' });
-  assert.throws(() => wallet.adjust('driver', d.id, { amountKobo: 5000, direction: 'add' }, 'Femi'), { code: 'missing_field' });
-  wallet.adjust('driver', d.id, { amountKobo: 5000, direction: 'add', note: 'Airport bonus' }, 'Femi');
-  const w = wallet.withdraw('driver', d.id, { amountKobo: 5000, payTo: 'GTB 0001' });
-  assert.throws(() => wallet.withdraw('driver', d.id, { amountKobo: 1, payTo: 'GTB 0001' }), { code: 'insufficient' });
+  ready(wallet, 'driver', d.id);
+  const take = (amountKobo) => wallet.withdraw('driver', d.id, { amountKobo, pin: '4826' });
+  assert.throws(() => take(10_000), { code: 'insufficient' });
+  assert.throws(() => wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add' }, 'Femi'), { code: 'missing_field' });
+  wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add', note: 'Airport bonus' }, 'Femi');
+  const w = take(50_000);
+  assert.throws(() => take(10_000), { code: 'insufficient' });
   wallet.decide(w.id, { approve: true, ref: 'BANK-4' }, 'Femi');
   assert.throws(() => wallet.decide(w.id, { approve: true, ref: 'BANK-5' }, 'Femi'), { code: 'bad_state' });
   assert.equal(wallet.balance('driver', d.id), 0);
@@ -115,11 +126,12 @@ test('money added counts only once finance has seen it, and a wallet ride needs 
   wallet.decide(top.id, { approve: true }, 'Femi');
   const order = walletRide(platform);
   assert.equal(wallet.available('rider', 'r1'), 1_000_000 - order.fareKobo, 'held while riding');
-  assert.throws(() => wallet.withdraw('rider', 'r1', { amountKobo: 1_000_000, payTo: 'GTB 1' }), { code: 'insufficient' });
+  ready(wallet, 'rider', 'r1');
+  assert.throws(() => wallet.withdraw('rider', 'r1', { amountKobo: 1_000_000, pin: '4826' }), { code: 'insufficient' });
   finish(order);
   assert.equal(wallet.balance('rider', 'r1'), 1_000_000 - order.fareKobo);
   assert.equal(wallet.balance('driver', d.id), order.split.driverNet, 'the driver is paid the fare less our commission');
-  const back = wallet.withdraw('rider', 'r1', { amountKobo: wallet.balance('rider', 'r1'), payTo: 'GTB 1' });
+  const back = wallet.withdraw('rider', 'r1', { amountKobo: wallet.balance('rider', 'r1'), pin: '4826' });
   wallet.decide(back.id, { approve: false }, 'Femi');
   assert.equal(wallet.balance('rider', 'r1'), 1_000_000 - order.fareKobo, 'turned down: the money comes back');
 });
@@ -144,3 +156,36 @@ test('our commission is taken from the car owner share, collected from wallet fa
   fleet.recordPayment(company.id, 'c1', { amountKobo: 50_000, ref: 'RENT-1' });
   assert.equal(wallet.balance('company', company.id), share - ourCut - 5_000);
 });
+
+test('money is only paid to an account in the name on the NIN', () => {
+  assert.ok(namesMatch('Ada Chioma Obi', 'OBI ADA'));
+  assert.ok(namesMatch('Ada Obi', 'OBI, ADA CHIOMA'));
+  assert.ok(!namesMatch('Ada Obi', 'Ada Eze'));
+  assert.ok(!namesMatch('Ada Obi', 'Ada'));
+  assert.ok(namesMatch('Zuma Cabs Ltd', 'ZUMA CABS LIMITED', { business: true }));
+  assert.ok(!namesMatch('Zuma Cabs', 'Zuma', { business: true }));
+
+  const { wallet } = setup();
+  const account = { accountName: 'ADA OBI', bankName: 'GTB', last4: '0001', payTo: 'x' };
+  assert.throws(() => wallet.saveBank('rider', 'r1', account), { code: 'no_identity' });
+  wallet.submitIdentity('rider', 'r1', { name: 'Ada Obi', nin: '12345678901' });
+  assert.ok(!JSON.stringify([...wallet.identities.values()]).includes('12345678901'), 'the full NIN is not kept');
+  assert.throws(() => wallet.saveBank('rider', 'r1', account), { code: 'no_identity' }, 'not until a person has checked it');
+  wallet.decideIdentity('rider:r1', { approve: true }, 'Vera');
+  assert.throws(() => wallet.saveBank('rider', 'r1', { ...account, accountName: 'CHIDI EZE' }), { code: 'name_mismatch' });
+  wallet.saveBank('rider', 'r1', account);
+  wallet.submitIdentity('rider', 'r1', { name: 'Chidi Eze', nin: '12345678901' });
+  assert.equal(wallet.bankOf('rider', 'r1', false), null, 'a new name needs a new account');
+});
+
+test('a wallet PIN locks after five wrong tries', () => {
+  const { wallet, wait } = setup();
+  assert.throws(() => wallet.createPin('rider', 'r1', '1234'), { code: 'weak_pin' });
+  wallet.createPin('rider', 'r1', '4826');
+  assert.throws(() => wallet.createPin('rider', 'r1', '9999'), { code: 'has_pin' });
+  for (let i = 0; i < 5; i++) assert.throws(() => wallet.confirmPin('rider', 'r1', '0000'), { code: 'wrong_pin' });
+  assert.throws(() => wallet.confirmPin('rider', 'r1', '4826'), { code: 'pin_locked' });
+  wait(31 * 60_000);
+  wallet.confirmPin('rider', 'r1', '4826');
+});
+

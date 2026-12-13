@@ -34,8 +34,8 @@ export function createPaystack({ secretKey, fetcher = fetch } = {}) {
   let banks = null;
   return {
     test: secretKey.startsWith('sk_test_'),
-    start: ({ email, amountKobo, reference, callbackUrl }) =>
-      call('POST', '/transaction/initialize', { email, amount: amountKobo, currency: 'NGN', reference, callback_url: callbackUrl }),
+    start: ({ email, amountKobo, reference, callbackUrl, channel }) =>
+      call('POST', '/transaction/initialize', { email, amount: amountKobo, currency: 'NGN', reference, callback_url: callbackUrl, ...(channel && { channels: [channel] }) }),
     verify: (reference) => call('GET', `/transaction/verify/${encodeURIComponent(reference)}`),
     async banks() {
       if (!banks || Date.now() - banks.at > 3_600_000) {
