@@ -120,3 +120,39 @@ export const stats = (items) => el('dl', { className: 'stats' }, ...items.map(([
   el('div', { className: alert ? 'alert' : '' }, el('dt', { textContent: label }), el('dd', { textContent: String(value) }))));
 
 export const board = (...children) => el('div', { className: 'board' }, ...children.filter(Boolean));
+
+// ---- the pop-up ----
+// One dialog for every multi-step flow. It lives outside the page, so a page refresh does not close it.
+export function modal(title, onClose) {
+  document.querySelector('dialog.modal')?.remove();
+  const heading = el('h2', { textContent: title });
+  const body = el('div', { className: 'flow' });
+  const error = el('p', { className: 'error', role: 'alert' });
+  const close = el('button', { type: 'button', className: 'x', textContent: '✕' });
+  close.setAttribute('aria-label', 'Close');
+  const dialog = el('dialog', { className: 'modal' }, el('div', { className: 'head' }, heading, close), body, error);
+  dialog.setAttribute('aria-label', title);
+  close.onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    dialog.remove();
+    onClose?.();
+  });
+  document.body.append(dialog);
+  dialog.showModal();
+  return {
+    show(step, ...nodes) {
+      heading.textContent = step;
+      error.textContent = '';
+      body.replaceChildren(...nodes.filter(Boolean));
+      body.querySelector('input:not([type=file]), select')?.focus();
+    },
+    // A button whose errors show inside the pop-up.
+    act(text, action, className = '') {
+      return button(text, async () => {
+        error.textContent = '';
+        try { await action(); } catch (e) { error.textContent = e.message; }
+      }, className);
+    },
+    close: () => dialog.close(),
+  };
+}

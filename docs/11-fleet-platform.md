@@ -292,3 +292,17 @@ Photos at handover, scheduled statements and invoices as files, VAT and withhold
 A person who owns a car can join without a CAC number. Verification needs their ID, a photo of their face and proof that they own the car. They can list up to 5 cars; beyond that they register as a business. Their own name is not shown to riders or drivers (they appear as "Private owner" with a short code), and their cars carry the Junction brand.
 
 Limit: proof of ownership is checked once per owner, not once per car.
+
+## Car owner and company screens (implemented)
+
+**Registration** takes five steps: who you are, how you want to use Junction, your details, your cars, and a last check.
+
+| Choice | What happens once verified |
+|---|---|
+| I will manage my cars and drivers | The owner publishes an offer (drive to own, rent, commission, salary or other) and approves drivers |
+| Junction manages everything | A full management request is filed automatically; our team agrees the fees first |
+| Just find me drivers | A recruitment request is filed automatically |
+
+Cars can be listed while the owner waits for verification (up to 20, or 5 for a private owner). Drivers see nothing until the owner is verified. A refused owner can fix documents and send the registration again.
+
+**Dashboard:** Home (next steps and totals), Cars, Drivers (applications, contracts, offers, bonuses), Earnings, Wallet, Junction service, Support and Settings. Adding and editing cars, photos, offers, applications, payments, ending contracts and bonuses each open a step-by-step pop-up.

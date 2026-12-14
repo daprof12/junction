@@ -436,4 +436,13 @@ dialog.modal .head { display: flex; align-items: center; justify-content: space-
 dialog.modal .head h2 { margin: 0; }
 dialog.modal button.x { width: 40px; min-height: 40px; margin: 0; padding: 0; flex: none; }
 dialog.modal button.link { min-height: 40px; text-decoration: underline; text-underline-offset: 3px; }
-dialog.modal input, dialog.modal select { width: 100%; }
+dialog.modal input:not([type="checkbox"]):not([type="radio"]), dialog.modal select, dialog.modal textarea { width: 100%; }
+dialog.modal fieldset.choices { margin: 0; }
+
+/* Owner dashboard */
+.signup { max-width: 640px; }
+.pagehead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin: 8px 0 12px; }
+.pagehead h2 { margin: 0; }
+.pagehead button { width: auto; min-height: 44px; margin: 0; }
+.itemhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.todo button { width: auto; justify-self: start; min-height: 44px; margin-top: 8px; }

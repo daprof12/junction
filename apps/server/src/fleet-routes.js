@@ -89,6 +89,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     if ((m = match('POST', /^\/v1\/company\/campaigns\/([\w-]+)\/stop$/))) return campaigns.stop(id, m[1]);
     if ((m = match('POST', /^\/v1\/company\/awards\/([\w-]+)\/pay$/))) return campaigns.pay(id, m[1], body.ref);
     if (route === 'POST /v1/company/vehicles') return fleet.addVehicle(id, body);
+    if (route === 'POST /v1/company/resubmit') return fleet.resubmit(id);
     if (route === 'POST /v1/company/plans') return fleet.addPlan(id, body);
     if (route === 'POST /v1/company/notes') { fleet.addNote(id, body.driverId, body.text); return { ok: true }; }
     if ((m = match('POST', /^\/v1\/company\/applications\/([\w-]+)$/))) return fleet.decide(id, m[1], body);

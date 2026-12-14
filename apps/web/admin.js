@@ -151,7 +151,8 @@ async function load() {
     board(
       may('safety') && panel('SOS alerts', alerts.map(alertCard), 'No alerts. An SOS from a rider or driver appears here first.'),
       may('verify') && panel('Documents to review', d.documents.map(documentCard), 'Nothing to review. Licences, papers and photos arrive here.'),
-      may('verify') && panel('Companies to verify', d.companies.map((x) => reviewCard('company', x.id, x.name, [x.type === 'private_owner' ? 'Private car owner' : `${x.type} · CAC ${x.regNo}`, `${x.contactName} · ${x.phone}`])), 'No company is waiting.'),
+      may('verify') && panel('Companies to verify', d.companies.map((x) => reviewCard('company', x.id, x.name, [x.type === 'private_owner' ? 'Private car owner' : `${x.type} · CAC ${x.regNo}`, [x.contactName, x.phone, x.area].filter(Boolean).join(' · '),
+        { managed: 'Wants Junction to manage everything', recruit: 'Wants Junction to find drivers' }[x.usage] ?? 'Will manage cars and drivers themselves', ...x.cars.map((car) => `Car: ${car}`)])), 'No company is waiting.'),
       may('verify') && panel('Drivers to verify', d.drivers.map((x) => reviewCard('driver', x.id, x.name, [`Licence ${x.licenceNo || 'missing'} · NIN ends ${x.ninLast4 || '—'}`, x.plate ? `Vehicle ${x.plate}` : 'No vehicle yet', ...x.offers.map((o) => `Applied for ${o}`)], signUpRows(x.signUp))), 'No driver is waiting.'),
       may('verify') && panel('Identity for withdrawals', identities.map(identityCard), 'No one is waiting to confirm a name.'),
       may('safety') && panel('Trip reports', d.disputes.map(disputeCard), 'No open reports about fares or behaviour.'),

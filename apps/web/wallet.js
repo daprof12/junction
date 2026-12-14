@@ -1,5 +1,5 @@
 // The wallet, for riders, drivers and car owners: balance, adding money, withdrawing and history.
-import { api, button, card, el, empty, h2, naira, p, row } from '/common.js';
+import { api, button, card, el, empty, h2, modal, naira, p, row } from '/common.js';
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric' });
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
@@ -24,42 +24,6 @@ const pinInput = (label) => input(label, { type: 'password', inputMode: 'numeric
 let returned = new URLSearchParams(location.search).get('reference');
 export const cameBack = !!returned?.startsWith('jn-');
 if (cameBack) history.replaceState(null, '', location.pathname);
-
-// ---- the pop-up ----
-// One dialog for every flow. It lives outside the page, so a page refresh does not close it.
-function modal(title, onClose) {
-  document.querySelector('dialog.modal')?.remove();
-  const heading = el('h2', { textContent: title });
-  const body = el('div', { className: 'flow' });
-  const error = el('p', { className: 'error', role: 'alert' });
-  const close = el('button', { type: 'button', className: 'x', textContent: '✕' });
-  close.setAttribute('aria-label', 'Close');
-  const dialog = el('dialog', { className: 'modal' }, el('div', { className: 'head' }, heading, close), body, error);
-  dialog.setAttribute('aria-label', title);
-  close.onclick = () => dialog.close();
-  dialog.addEventListener('close', () => {
-    dialog.remove();
-    onClose?.();
-  });
-  document.body.append(dialog);
-  dialog.showModal();
-  return {
-    show(step, ...nodes) {
-      heading.textContent = step;
-      error.textContent = '';
-      body.replaceChildren(...nodes.filter(Boolean));
-      body.querySelector('input:not([type=file]), select')?.focus();
-    },
-    // A button whose errors show inside the pop-up.
-    act(text, action, className = '') {
-      return button(text, async () => {
-        error.textContent = '';
-        try { await action(); } catch (e) { error.textContent = e.message; }
-      }, className);
-    },
-    close: () => dialog.close(),
-  };
-}
 
 function receipt(box, title, lines, done = 'Done') {
   box.show(title, ...lines.filter(([, value]) => value).map(([label, value]) => row(label, value)), box.act(done, () => box.close(), 'primary'));

@@ -230,3 +230,21 @@ test('over HTTP: the owner can watch but not change, and partners see only their
     server.close();
   }
 });
+
+test('registration takes the cars and the way the owner wants to use us', () => {
+  const platform = new Platform({ partners: {} });
+  const fleet = new Fleet(platform);
+  const managed = new Managed(platform, fleet);
+  const car = { plate: 'new-1', make: 'Toyota', model: 'Camry', color: 'Black', year: 2019, vehicleClass: 'comfort' };
+  const owner = { type: 'private_owner', name: 'Ada Obi', phone: '+2348030000111', usage: 'managed', area: 'Wuse' };
+  assert.throws(() => fleet.registerCompany({ ...owner, cars: [car, { ...car, plate: 'NEW-1' }] }), { code: 'duplicate' });
+  assert.equal(fleet.companies.size + fleet.vehicles.size, 0, 'nothing is left of a refused registration');
+
+  const c = fleet.registerCompany({ ...owner, cars: [car] });
+  assert.equal(managed.agreementFor(c.id), null);
+  assert.deepEqual(fleet.reviewQueue().companies[0].cars, ['NEW-1 Black Toyota Camry 2019']);
+  fleet.review('company', c.id, true);
+  assert.equal(managed.agreementFor(c.id).service, 'full');
+  assert.equal(managed.agreementFor(c.id).status, 'REQUESTED', 'terms are still agreed by our team');
+});
+

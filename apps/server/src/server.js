@@ -41,6 +41,7 @@ const STATIC = {
   '/car3d.js': ['car3d.js', 'text/javascript'],
   '/ops-team.js': ['ops-team.js', 'text/javascript'],
   '/wallet.js': ['wallet.js', 'text/javascript'],
+  '/company-signup.js': ['company-signup.js', 'text/javascript'],
   '/': ['index.html', 'text/html'], '/rider': ['rider.html', 'text/html'], '/driver': ['driver.html', 'text/html'],
   '/styles.css': ['styles.css', 'text/css'], '/common.js': ['common.js', 'text/javascript'],
   '/rider.js': ['rider.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],

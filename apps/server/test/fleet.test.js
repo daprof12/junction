@@ -35,10 +35,13 @@ const own = (f, c, extra = {}) => f.addPlan(c.id, {
   type: 'drive_to_own', title: 'Own', description: 'd', totalKobo: 300_000, periodKobo: 100_000, period: 'week', ...extra,
 });
 
-test('unverified company cannot add vehicles; unverified driver cannot be hired or go online', () => {
+test('an unverified company cannot hire; a refused one cannot add cars; unverified drivers cannot go online', () => {
   const { p, f, company, car, applicant } = world();
   const pending = company('RC0', false);
-  refused(() => car(pending, 'X-1'), 'not_verified');
+  car(pending, 'X-1'); // listed while waiting, shown to nobody
+  assert.equal(f.freeCars().length, 0);
+  f.review('company', pending.id, false, 'Papers unclear');
+  refused(() => car(pending, 'X-3'), 'not_verified');
   const c = company();
   const d = applicant();
   const a = f.apply(d.id, own(f, c).id, true);

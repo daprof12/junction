@@ -55,6 +55,11 @@ export class Managed {
     // A managed car must be road-ready before its driver can take work.
     const before = platform.blocker;
     platform.blocker = (d) => before?.(d) ?? this.#driverBlock(d);
+    // An owner who chose our service when signing up does not have to ask again once verified.
+    fleet.onVerified.push((c) => {
+      if (!c.usage || c.usage === 'self' || this.agreementFor(c.id)) return;
+      this.request(c.id, { service: c.usage === 'managed' ? 'full' : 'recruitment', note: 'Chosen at registration' });
+    });
   }
 
   #log(by, action, kind, id, detail = '') {

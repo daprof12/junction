@@ -9,6 +9,10 @@ export const COMPANY_TYPES = ['fleet', 'dealer', 'operator', 'private_owner'];
 // Above this, someone is running a business and registers as one.
 export const PRIVATE_OWNER_CARS = 5;
 export const PLAN_TYPES = ['drive_to_own', 'rent_to_drive', 'commission', 'salary', 'other'];
+// How an owner wants to use us: run it themselves, hand us the cars, or only have us find drivers.
+export const USAGES = ['self', 'managed', 'recruit'];
+// Cars that can be listed before anyone has checked who is listing them.
+const UNCHECKED_CARS = 20;
 const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
 const MAX_COMMISSION_BPS = 4000;
 
@@ -43,12 +47,16 @@ export class Fleet {
     this.notes = []; // { companyId, driverId, text, at }
     this.audit = [];
     this.activity = []; // what company staff did
+    this.onVerified = [];
     platform.onComplete.push((order, driver) => this.#tripDone(order, driver));
   }
 
   // ---- companies and verification ----
-  registerCompany({ name, type, regNo, contactName, phone }) {
+  registerCompany({ name, type, regNo, contactName, phone, usage = 'self', arrangement = '', area = '', email = '', cars = [] }) {
     if (!COMPANY_TYPES.includes(type)) throw new AppError(400, 'bad_type', 'Unknown company type');
+    if (!USAGES.includes(usage)) throw new AppError(400, 'bad_usage', 'Choose how you want to use Junction');
+    if (arrangement && !PLAN_TYPES.includes(arrangement)) throw new AppError(400, 'bad_type', 'Unknown arrangement');
+    if (!Array.isArray(cars) || cars.length > UNCHECKED_CARS) throw new AppError(400, 'bad_cars', `Add up to ${UNCHECKED_CARS} cars now. You can add the rest once verified.`);
     const id = randomUUID();
     const own = type === 'private_owner';
     const company = {
@@ -56,12 +64,35 @@ export class Fleet {
       id, name: own ? `Private owner ${id.slice(0, 4).toUpperCase()}` : text(name, 'Company name'), type, regNo: own ? '' : text(regNo, 'Registration number', 30),
       contactName: text(own ? name : contactName, own ? 'Your name' : 'Contact name'), phone: text(phone, 'Phone', 20),
       status: 'PENDING', reason: '', createdAt: this.now(),
+      usage, arrangement: usage === 'self' ? arrangement : '', area: text(area, 'Area', 60, false), email: text(email, 'Email', 80, false),
     };
     if (company.regNo && [...this.companies.values()].some((c) => c.regNo.toLowerCase() === company.regNo.toLowerCase())) {
       throw new AppError(409, 'duplicate', 'That registration number is already registered');
     }
     this.companies.set(company.id, company);
+    // All or nothing: a bad car must not leave half a registration behind.
+    try {
+      for (const car of cars) this.addVehicle(company.id, car ?? {});
+    } catch (e) {
+      for (const v of this.vehicles.values()) if (v.companyId === company.id) this.vehicles.delete(v.id);
+      this.companies.delete(company.id);
+      throw e;
+    }
     return company;
+  }
+
+  resubmit(companyId) {
+    const c = this.company(companyId);
+    if (c.status !== 'REJECTED') throw new AppError(409, 'bad_state', 'Your registration is not waiting for changes');
+    Object.assign(c, { status: 'PENDING', reason: '' });
+    return c;
+  }
+
+  // Owners may list and correct their cars while they wait. Nobody sees them until the owner is verified.
+  #carOwner(id) {
+    const c = this.company(id);
+    if (c.status === 'PENDING') return c;
+    return this.#verified(id);
   }
 
   company(id) {
@@ -82,7 +113,10 @@ export class Fleet {
       const c = this.company(id);
       c.status = approve ? 'VERIFIED' : 'REJECTED';
       c.reason = why;
-      if (approve) this.platform.partners[c.id] = { name: c.name, managed: true, supplyBps: 0, demandBps: 0 };
+      if (approve) {
+        this.platform.partners[c.id] = { name: c.name, managed: true, supplyBps: 0, demandBps: 0 };
+        for (const then of this.onVerified) then(c);
+      }
     } else if (kind === 'driver') {
       const d = this.platform.driver(id);
       if (!approve && d.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
@@ -95,7 +129,8 @@ export class Fleet {
 
   reviewQueue() {
     return {
-      companies: [...this.companies.values()].filter((c) => c.status === 'PENDING'),
+      companies: [...this.companies.values()].filter((c) => c.status === 'PENDING')
+        .map((c) => ({ ...c, cars: [...this.vehicles.values()].filter((v) => v.companyId === c.id && v.status !== 'RETIRED').map((v) => [v.plate, v.color, v.make, v.model, v.year].filter(Boolean).join(' ')) })),
       drivers: [...this.platform.drivers.values()].filter((d) => !d.verified && !d.rejection)
         .map((d) => ({
           id: d.id, name: d.name, plate: d.plate, licenceNo: d.licenceNo, ninLast4: d.ninLast4, signUp: d.onboarding,
@@ -113,7 +148,7 @@ export class Fleet {
   }
 
   #ownVehicle(companyId, vehicleId) {
-    this.#verified(companyId);
+    this.#carOwner(companyId);
     const v = find(this.vehicles, vehicleId, 'Vehicle');
     if (v.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your vehicle');
     return v;
@@ -184,8 +219,8 @@ export class Fleet {
   }
 
   // ---- vehicles and plans ----
-  addVehicle(companyId, { plate, model, make, color, vehicleClass, ev, rangeKm, features }) {
-    this.#verified(companyId);
+  addVehicle(companyId, { plate, model, make, color, year, vehicleClass, ev, rangeKm, features }) {
+    const owner = this.#carOwner(companyId);
     if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
     const vehicle = {
       id: randomUUID(), companyId, plate: text(plate, 'Plate', 12).toUpperCase(), model: text(model, 'Model', 40),
@@ -193,11 +228,18 @@ export class Fleet {
       features: cleanList(features).filter((x) => x !== 'ev'),
       make: String(make ?? '').trim().slice(0, 30), color: String(color ?? '').trim().slice(0, 30),
     };
+    if (year) {
+      const made = Number(year);
+      if (!Number.isInteger(made) || made < 1990 || made > new Date(this.now()).getUTCFullYear() + 1) throw new AppError(400, 'bad_year', 'Check the year of the car');
+      vehicle.year = made;
+    }
     const cars = [...this.vehicles.values()].filter((v) => v.companyId === companyId && v.status !== 'RETIRED').length;
-    if (this.company(companyId).type === 'private_owner' && cars >= PRIVATE_OWNER_CARS) {
+    if (owner.status === 'PENDING' && cars >= UNCHECKED_CARS) throw new AppError(409, 'car_limit', `Add up to ${UNCHECKED_CARS} cars now. You can add the rest once verified.`);
+    if (owner.type === 'private_owner' && cars >= PRIVATE_OWNER_CARS) {
       throw new AppError(409, 'car_limit', `A private owner can list up to ${PRIVATE_OWNER_CARS} cars. Register as a business to add more.`);
     }
-    if ([...this.vehicles.values()].some((v) => v.plate === vehicle.plate)) {
+    // A turned-down registration does not keep a plate from its real owner.
+    if ([...this.vehicles.values()].some((v) => v.plate === vehicle.plate && this.companies.get(v.companyId)?.status !== 'REJECTED')) {
       throw new AppError(409, 'duplicate', 'That plate is already registered');
     }
     this.vehicles.set(vehicle.id, vehicle);
