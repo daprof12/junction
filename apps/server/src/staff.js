@@ -3,35 +3,53 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { AppError } from './domain.js';
 
+// What can be switched on for a role, in the words the desk shows.
+export const AREAS = {
+  verify: 'Verify drivers, companies and documents',
+  safety: 'Alerts, trip reports, support and live trips',
+  users: 'See user accounts and their records',
+  suspend: 'Suspend and restore accounts',
+  fleet_view: 'See managed fleet',
+  fleet: 'Change managed fleet',
+  money: 'Wallets, payments and payouts',
+  messages: 'Messages and notifications',
+  pricing: 'Change prices',
+  partners: 'Partner apps and company integrations',
+  audit: 'Read the audit log',
+  staff: 'Manage the team and roles',
+};
+
 export const STAFF_ROLES = {
-  admin: { label: 'Administrator', areas: ['verify', 'safety', 'users', 'suspend', 'fleet_view', 'fleet', 'money', 'pricing', 'partners', 'audit', 'staff'] },
+  admin: { label: 'Administrator', areas: Object.keys(AREAS) },
   verifier: { label: 'Verification officer', areas: ['verify', 'users'] },
-  safety: { label: 'Safety and support', areas: ['safety', 'users', 'suspend'] },
-  fleet: { label: 'Fleet manager', areas: ['fleet_view', 'fleet'] },
+  safety: { label: 'Safety and support', areas: ['safety', 'users', 'suspend', 'messages'] },
+  fleet: { label: 'Fleet manager', areas: ['fleet_view', 'fleet', 'messages'] },
   finance: { label: 'Finance', areas: ['fleet_view', 'money', 'pricing'] },
 };
 
 export const OWNER = { id: 'ops', name: 'Owner key', role: 'admin', version: 0 };
-export const areasOf = (member) => STAFF_ROLES[member.role].areas;
 
 // Which part of the desk a request belongs to. null: any signed-in staff member.
 export function areaFor(method, path) {
   // Files and support replies sit outside /v1/admin but are still desk work.
   if (path.startsWith('/v1/documents/')) return 'verify';
   if (path.startsWith('/v1/tickets/')) return 'safety';
+  // Every team member has their own inbox and notifications.
+  if (/^\/v1\/(inbox|push)(\/|$)/.test(path)) return null;
   if (!path.startsWith('/v1/admin/')) return 'staff';
   const rest = path.replace(/^\/v1\/admin\//, '');
   const write = method !== 'GET';
   if (/^(me|overview|live)$/.test(rest)) return null;
   if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
   if (/^(incidents|disputes|trips)(\/|$)/.test(rest)) return 'safety';
+  if (/^messages(\/|$)/.test(rest)) return 'messages';
   if (rest.startsWith('users')) return write ? 'suspend' : 'users';
-  if (rest.startsWith('staff')) return 'staff';
+  if (rest.startsWith('staff') || rest.startsWith('roles')) return 'staff';
   if (rest === 'audit') return 'audit';
   if (rest === 'pricing') return write ? 'pricing' : null;
-  if (rest.startsWith('partners')) return 'partners';
+  if (rest.startsWith('partners') || rest.startsWith('integrations')) return 'partners';
   if (/(payout|receipt|payments)$|\/bills\//.test(rest) || rest.startsWith('wallets')) return 'money';
-  if (/^(fleet|vendors)(\/|$)/.test(rest)) return write ? 'fleet' : 'fleet_view';
+  if (/^(fleet|vendors|matching)(\/|$)/.test(rest)) return write ? 'fleet' : 'fleet_view';
   return 'staff'; // anything new is closed to all but administrators until it is listed here
 }
 
@@ -42,26 +60,75 @@ const nameOf = (value) => {
   if (!s) throw new AppError(400, 'missing_field', 'Name is required');
   return s;
 };
-const roleOf = (role) => {
-  if (!Object.hasOwn(STAFF_ROLES, role)) throw new AppError(400, 'bad_role', 'Choose a role');
-  return role;
+// Nobody can hand out, or take charge of, more than they hold themselves.
+const within = (areas, actor) => {
+  if (areas.some((x) => !actor.includes(x))) throw new AppError(403, 'forbidden', 'This includes permissions you do not have');
 };
 
 export class Staff {
   constructor(platform) {
     this.platform = platform;
     this.members = new Map();
+    this.roles = new Map(); // roles added here, beside the built-in ones
     this.suspensions = new Map(); // "rider:id" or "driver:id" -> { phone, reason, at, by }
     this.phoneOf = () => null;
   }
 
+  // ---- roles ----
+  role(id) {
+    return Object.hasOwn(STAFF_ROLES, id) ? STAFF_ROLES[id] : this.roles.get(id);
+  }
+
+  areasOf(member) {
+    return this.role(member.role)?.areas ?? [];
+  }
+
+  #roleOf(id, actor) {
+    const role = this.role(id);
+    if (!role) throw new AppError(400, 'bad_role', 'Choose a role');
+    within(role.areas, actor);
+    return id;
+  }
+
+  #allRoles() {
+    return [...Object.entries(STAFF_ROLES).map(([id, r]) => ({ id, ...r, builtIn: true })), ...[...this.roles].map(([id, r]) => ({ id, ...r, builtIn: false }))]
+      .map((r) => ({ ...r, people: [...this.members.values()].filter((m) => m.role === r.id).length }));
+  }
+
+  saveRole({ id, label, areas }, actor = Object.keys(AREAS)) {
+    if (id && !this.roles.has(id)) throw new AppError(404, 'not_found', 'Only roles you added can be changed');
+    const title = nameOf(label);
+    const chosen = Object.keys(AREAS).filter((x) => Array.isArray(areas) && areas.includes(x));
+    if (!chosen.length) throw new AppError(400, 'missing_field', 'Switch on at least one permission');
+    within([...chosen, ...(this.roles.get(id)?.areas ?? [])], actor);
+    if (this.#allRoles().some((r) => r.id !== id && r.label.toLowerCase() === title.toLowerCase())) throw new AppError(409, 'duplicate', 'A role already has that name');
+    const key = id || randomUUID();
+    this.roles.set(key, { label: title, areas: chosen });
+    return { id: key, label: title, areas: chosen };
+  }
+
+  removeRole(id, actor = Object.keys(AREAS)) {
+    const role = this.roles.get(id);
+    if (!role) throw new AppError(404, 'not_found', 'Only roles you added can be removed');
+    within(role.areas, actor);
+    if ([...this.members.values()].some((m) => m.role === id)) throw new AppError(409, 'in_use', 'Move the people with this role to another first');
+    this.roles.delete(id);
+    return role;
+  }
+
   // ---- the team ----
   #public({ id, name, role, active, createdAt, lastSignIn }) {
-    return { id, name, role, roleLabel: STAFF_ROLES[role].label, active, createdAt, lastSignIn };
+    return { id, name, role, roleLabel: this.role(role)?.label ?? 'No role', areas: this.areasOf({ role }), active, createdAt, lastSignIn };
   }
 
   list() {
-    return { members: [...this.members.values()].map((m) => this.#public(m)), roles: Object.entries(STAFF_ROLES).map(([id, r]) => ({ id, label: r.label })) };
+    return { members: [...this.members.values()].map((m) => this.#public(m)), roles: this.#allRoles(), areas: Object.entries(AREAS).map(([id, label]) => ({ id, label })) };
+  }
+
+  member(id) {
+    const member = this.members.get(id);
+    if (!member) throw new AppError(404, 'not_found', 'Staff member not found');
+    return this.#public(member);
   }
 
   // The key is returned once. Only its hash is kept.
@@ -71,19 +138,23 @@ export class Staff {
     return `jn_${secret}`;
   }
 
-  add({ name, role }) {
-    const member = { id: randomUUID(), name: nameOf(name), role: roleOf(role), active: true, createdAt: this.platform.now(), lastSignIn: null };
+  add({ name, role }, actor = Object.keys(AREAS)) {
+    const title = nameOf(name);
+    // The audit log names people, so two cannot share a name.
+    if ([OWNER, ...this.members.values()].some((m) => m.name.toLowerCase() === title.toLowerCase())) throw new AppError(409, 'duplicate', 'Someone on the team already has that name');
+    const member = { id: randomUUID(), name: title, role: this.#roleOf(role, actor), active: true, createdAt: this.platform.now(), lastSignIn: null };
     const key = this.#issue(member);
     this.members.set(member.id, member);
     return { member: this.#public(member), key };
   }
 
   // A new role or key, or being switched off, ends the person's earlier sign-ins.
-  change(actorId, id, { role, active, newKey }) {
+  change(actorId, id, { role, active, newKey }, actor = Object.keys(AREAS)) {
     const member = this.members.get(id);
     if (!member) throw new AppError(404, 'not_found', 'Staff member not found');
     if (actorId === id) throw new AppError(409, 'self', 'Ask another administrator to change your own account');
-    if (role !== undefined && role !== member.role) Object.assign(member, { role: roleOf(role), version: member.version + 1 });
+    within(this.areasOf(member), actor);
+    if (role !== undefined && role !== member.role) Object.assign(member, { role: this.#roleOf(role, actor), version: member.version + 1 });
     if (typeof active === 'boolean' && active !== member.active) Object.assign(member, { active, version: member.version + 1 });
     const key = newKey === true ? this.#issue(member) : undefined;
     return { member: this.#public(member), ...(key && { key }) };

@@ -2,16 +2,21 @@
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
 
-export async function managedRoutes({ req, path, body, managed, session, tokenFor }) {
+export async function managedRoutes({ req, path, body, managed, vendors, session, tokenFor }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
 
   // ---- operations ----
   if (path.startsWith('/v1/admin/fleet') || path.startsWith('/v1/admin/vendors')) {
-    session(req, 'admin');
+    const who = session(req, 'admin');
     if (route === 'GET /v1/admin/fleet') return managed.board();
-    if (route === 'POST /v1/admin/vendors') return managed.addVendor(body);
+    if (route === 'GET /v1/admin/vendors') return vendors.list();
+    if (route === 'POST /v1/admin/vendors') return vendors.register(body);
+    // Bank details are sent only to people who handle money.
+    if ((m = match('GET', /^\/v1\/admin\/vendors\/([\w-]+)$/))) return vendors.detail(m[1], { bank: who.areas.includes('money') });
+    if ((m = match('POST', /^\/v1\/admin\/vendors\/([\w-]+)$/))) return vendors.update(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/vendors\/([\w-]+)\/status$/))) return vendors.decide(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/vendors\/([\w-]+)\/key$/))) return managed.issueKey(m[1]);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)$/))) return body.end === true ? managed.end(m[1], body) : managed.decide(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)\/payout$/))) return managed.payOwner(m[1], body);
@@ -59,7 +64,8 @@ export async function managedRoutes({ req, path, body, managed, session, tokenFo
     const [id, version] = session(req, 'vendor').id.split('~');
     // A new key ends every earlier sign-in.
     if (String(managed.vendor(id).keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
-    if (route === 'GET /v1/service/overview') return managed.portal(id);
+    if (route === 'GET /v1/service/overview') return { ...managed.portal(id), ...vendors.own(id), cars: managed.portal(id).cars };
+    if (route === 'POST /v1/service/profile') return vendors.ownProfile(id, body);
     if ((m = match('POST', /^\/v1\/service\/policies\/([\w-]+)$/))) return managed.answerCover(id, m[1], body);
     if ((m = match('POST', /^\/v1\/service\/claims\/([\w-]+)$/))) return managed.stepClaim(id, m[1], body);
     if ((m = match('POST', /^\/v1\/service\/jobs\/([\w-]+)$/))) return managed.stepJob(id, m[1], body);

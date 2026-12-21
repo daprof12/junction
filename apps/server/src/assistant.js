@@ -4,7 +4,7 @@
 import { AppError } from './domain.js';
 
 const EMERGENCY = /\b(sos|emergency|accident|attack(ed)?|kidnap\w*|robb(ed|ery)|gun|knife|bleeding|unsafe|in danger|help me)\b/i;
-const EMERGENCY_REPLY = 'If you are in danger, call 112 now. Then press the red SOS button so the trip is recorded. I am not an emergency service.';
+const EMERGENCY_REPLY = 'If you are in danger, call 112 now. On a trip, also press the red SOS button so it is recorded. I am not an emergency service.';
 
 const HELP = [
   [/price|fare|cost|offer/i, 'The fare is shown before you book and does not change after a driver accepts. You may offer between 85% and 130% of it.'],

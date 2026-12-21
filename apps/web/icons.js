@@ -1,6 +1,10 @@
 // Junction's own line icons, drawn on a 24px grid with one stroke weight (see .icon).
 const PATHS = {
   check: 'M5 12.5 10 17.5 19 7',
+  next: 'M9 5l7 7-7 7',
+  doc: 'M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5',
+  car: 'M4 16v-4l2-5h12l2 5v4zM4 12h16M7 16v2M17 16v2',
+  trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
   Home: 'M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z',
   Trips: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7.5V12l3 2',
   Earnings: 'M5 20v-7M12 20V5M19 20v-10',

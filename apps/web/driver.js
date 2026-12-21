@@ -1,14 +1,15 @@
-import { $, api, button, card, el, h2, naira, p, render, row } from '/common.js';
+import { $, api, button, card, el, h2, naira, p, render, row, menu, screenRow } from '/common.js';
 import { carName } from '/car.js';
 import { callKit } from '/call.js';
 import { icon } from '/icons.js';
 import { createMap } from '/map.js';
-import { documentsCard, driverProfile } from '/profile.js';
+import { deleteAccount, documentsCard, driverProfile } from '/profile.js';
 import { chatPanel, driverSharedCards } from '/shared.js';
 import { signUpForm } from '/signup.js';
 import { accountPage, bottomNav, earningsPage, ratingCard, signInCard, tripsPage, walletPage } from '/account.js';
 import { cameBack } from '/wallet.js';
-import { assistantPanel, checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, safetyPanel, supportPanel, WAYS } from '/widgets.js';
+import { checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, WAYS, helpMenu } from '/widgets.js';
+import { inboxCard, pushOff } from '/messaging.js';
 
 let token = localStorage.getItem('driver');
 let signup = null; // proven phone, no driver profile yet
@@ -51,6 +52,13 @@ function signUpCard(signUp) {
     el('ol', { className: 'todo' }, ...signUp.steps.map((x, i) => el('li', { className: x.done ? 'done' : i === next ? 'now' : '' },
       el('strong', { textContent: x.label }), x.done ? el('span', { className: 'muted', textContent: 'Done' }) : x.note ? el('span', { className: 'muted', textContent: x.note }) : null))),
     button('My documents', () => [...document.querySelectorAll('.bottomnav button')].find((b) => b.textContent === 'Account').click(), 'primary'));
+}
+
+// A car the operations team has found. Accepting applies to the company that owns it.
+function proposalCard({ car, plate, companyName, plan }) {
+  return card(h2('A car for you'), row('Car', `${car} · ${plate}`), row('Company', companyName), row('Offer', plan.title), p(plan.description, 'muted'), ...planTerms(plan),
+    button('Accept these terms and apply', () => post('/v1/me/proposal', { accept: true }), 'primary'),
+    button('No thanks', () => post('/v1/me/proposal', { accept: false })));
 }
 
 const breakdown = (fare, s) => [
@@ -177,14 +185,14 @@ function show(s) {
       place = where.value;
       if (d.online) post('/v1/drivers/me/presence', { online: true, location: here() });
     };
-    if (s.signUp) return [summary, signUpCard(s.signUp)];
+    if (s.signUp) return [summary, inboxCard(token), s.signUp.proposal ? proposalCard(s.signUp.proposal) : null, signUpCard(s.signUp)];
     if (!d.verified) {
       return [summary, card(h2(d.rejection ? 'Not approved' : 'Under review'),
         p(d.rejection || 'We check your documents before you can drive. Upload any that are still missing.', 'warn'),
         button('My documents', () => [...document.querySelectorAll('.bottomnav button')].find((b) => b.textContent === 'Account').click(), 'primary'))];
     }
     if (!d.hasVehicle) return [summary, card(h2('You need a vehicle'), p('Open “Work plans” below and apply to a company.'))];
-    return [rate, card(
+    return [rate, inboxCard(token), card(
       h2(d.online ? 'You are online' : 'You are offline'),
       p(d.online ? 'Waiting for requests from every connected source.' : 'Go online to receive requests.', 'muted'),
       ...field('where', 'Your area (stands in for GPS)', where),
@@ -246,7 +254,8 @@ async function loadBonuses(box) {
     }) : [p('No campaigns right now. Companies you have a contract with publish them here.', 'muted')]));
 }
 
-function signOut() {
+async function signOut() {
+  await pushOff(token);
   localStorage.removeItem('driver');
   location.reload();
 }
@@ -273,7 +282,7 @@ function openTab(name) {
   if (name === 'Wallet') walletPage($('page'), token);
   if (name === 'Account') {
     api('/v1/drivers/me/state', { token }).then((s) => accountPage($('page'), token, signOut,
-      [documentsCard(token), driverProfile(token, s.driver, signOut), supportPanel(() => token), assistantPanel(() => token)]))
+      [driverProfile(token, s.driver), documentsCard(token), helpMenu(() => token, () => deleteAccount(token, signOut))]))
       .catch((e) => ($('error').textContent = e.message));
   }
 }
@@ -297,24 +306,25 @@ async function loadCar(section, box) {
       await api('/v1/drivers/me/car/report', { method: 'POST', token, body: { type: type.value, odometerKm: Number(reading.value), note: note.value } });
       await loadCar(section, box);
     }, 'primary'),
-    p('If anyone is hurt or in danger, use SOS or call 112 first.', 'muted'),
+    p('If anyone is hurt or in danger, call 112 first.', 'muted'),
     ...reports.map((r) => row(`${day(r.at)} · ${r.type}: ${r.note}`, r.status === 'NEW' ? 'sent' : 'handled')));
 }
 
 function panels() {
   $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Earnings', 'Wallet', 'Account'], openTab));
   if (cameBack) [...$('nav').querySelectorAll('button')].find((b) => b.textContent === 'Wallet').click();
-  const box = el('div');
-  const bonusBox = el('div');
-  const bonuses = el('details', { className: 'card' }, el('summary', { textContent: 'Bonuses and campaigns' }), bonusBox);
-  bonuses.addEventListener('toggle', () => bonuses.open && loadBonuses(bonusBox).catch((e) => ($('error').textContent = e.message)));
-  const work = el('details', { className: 'card' }, el('summary', { textContent: 'Work plans and my statement' }), box);
-  work.addEventListener('toggle', () => work.open && loadWork(box).catch((e) => ($('error').textContent = e.message)));
-  const carBox = el('div');
-  const car = el('details', { className: 'card', hidden: true }, el('summary', { textContent: 'My car: insurance, service and faults' }), carBox);
-  loadCar(car, carBox).catch(() => {});
-  car.addEventListener('toggle', () => car.open && loadCar(car, carBox).catch((e) => ($('error').textContent = e.message)));
-  $('extra').replaceChildren(car, bonuses, work, safetyPanel(() => token));
+  // Each screen is filled as it opens.
+  const screen = (load) => () => {
+    const box = el('div');
+    load(box).catch((e) => ($('error').textContent = e.message));
+    return box;
+  };
+  const car = screenRow({ icon: 'car', label: 'My car', hint: 'Insurance, service and faults', build: screen((box) => loadCar(car, box)) });
+  car.hidden = true;
+  loadCar(car, el('div')).catch(() => {});
+  $('extra').replaceChildren(menu('More', car,
+    screenRow({ icon: 'Wallet', label: 'Bonuses and campaigns', hint: 'Extra money you can earn', build: screen(loadBonuses) }),
+    screenRow({ icon: 'doc', label: 'Work plans and my statement', hint: 'Company cars, payments and what you owe', build: screen(loadWork) })));
 }
 
 async function refresh() {

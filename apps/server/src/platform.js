@@ -3,8 +3,7 @@
 import { randomInt, randomUUID } from 'node:crypto';
 import {
   AppError, CLASSES, RULES, assertPoint, defaultTariff, checkOffer, cleanList, evCanCover, fareFor,
-  minutesFor, roadKm, scoreDriver, splitFare, straightKm,
-} from './domain.js';
+  minutesFor, roadKm, scoreDriver, splitFare, straightKm, fuelOf } from './domain.js';
 
 const ACTIVE = new Set(['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS']);
 const OWN = 'Junction';
@@ -61,11 +60,11 @@ export class Platform {
   }
 
   // ---- drivers ----
-  addDriver({ name, vehicleClass = 'economy', plate, ev = false, rangeKm = 0, partnerId = null, verified = false, rating = 4.8, bot = false, hasVehicle = true, licenceNo = '', ninLast4 = '', features = [], deliveries = true, make, model, color }) {
+  addDriver({ name, vehicleClass = 'economy', plate, ev = false, fuel, rangeKm = 0, partnerId = null, verified = false, rating = 4.8, bot = false, hasVehicle = true, licenceNo = '', ninLast4 = '', features = [], deliveries = true, make, model, color }) {
     if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
     const driver = {
       id: randomUUID(), mapRef: randomUUID(), name: String(name || '').trim().slice(0, 40), vehicleClass,
-      plate: String(plate || '').trim().toUpperCase().slice(0, 12), ev: !!ev, rangeKm: Math.max(0, Number(rangeKm) || 0),
+      plate: String(plate || '').trim().toUpperCase().slice(0, 12), fuel: fuelOf(fuel, ev), ev: fuelOf(fuel, ev) === 'ev', rangeKm: Math.max(0, Number(rangeKm) || 0),
       partnerId, verified, rating, bot, online: false, location: null, lastSeen: 0, idleSince: this.now(),
       offered: 0, accepted: 0, completed: 0, lock: null, earningsKobo: 0,
       features: cleanList(features).filter((x) => x !== 'ev'),
@@ -159,7 +158,7 @@ export class Platform {
   }
 
   // Returns true when the vehicle itself changed and must be reviewed again.
-  updateVehicle(driverId, { plate, vehicleClass, features, deliveries, rangeKm, make, model, color }) {
+  updateVehicle(driverId, { plate, vehicleClass, features, deliveries, rangeKm, make, model, color, fuel }) {
     const d = this.driver(driverId);
     if (d.lock) throw new AppError(409, 'busy', 'Finish the current trip first');
     const cls = vehicleClass ?? d.vehicleClass;
@@ -171,6 +170,7 @@ export class Platform {
     const changed = number !== d.plate || cls !== d.vehicleClass || Object.keys(next).some((k) => d[k] && d[k] !== next[k]);
     // Adding your own car ends the wait for a company's car.
     if (d.onboarding) d.onboarding = { kind: 'own' };
+    if (fuel !== undefined) Object.assign(d, { fuel: fuelOf(fuel), ev: fuelOf(fuel) === 'ev' });
     Object.assign(d, next);
     Object.assign(d, {
       plate: number, vehicleClass: cls, hasVehicle: true,
@@ -226,8 +226,8 @@ export class Platform {
 
   quote(riderId, { pickup, dropoff, mode = 'ride', requirements, weightKg = 1 }) {
     if (!['ride', 'delivery'].includes(mode)) throw new AppError(400, 'bad_mode', 'Choose a ride or a delivery');
-    if (mode === 'delivery' && !(Number.isFinite(weightKg) && weightKg > 0 && weightKg <= CLASSES.van.maxKg)) {
-      throw new AppError(400, 'bad_weight', `Package weight must be above 0 and at most ${CLASSES.van.maxKg} kg`);
+    if (mode === 'delivery' && !(Number.isFinite(weightKg) && weightKg > 0 && weightKg <= CLASSES.truck.maxKg)) {
+      throw new AppError(400, 'bad_weight', `Package weight must be above 0 and at most ${CLASSES.truck.maxKg} kg`);
     }
     const needs = cleanList(requirements);
     const from = assertPoint(pickup, 'pickup');
@@ -587,6 +587,11 @@ export class Platform {
   }
 
   // What a rider may see of a vehicle that is not theirs: no identity, rounded position.
+  // The same description of a vehicle for the passenger's map and the desk's.
+  mapCar(d) {
+    return this.#mapCar(d);
+  }
+
   #mapCar(d) {
     return {
       ref: d.mapRef, lat: blur(d.location.lat), lng: blur(d.location.lng), vehicleClass: d.vehicleClass, ev: d.ev,

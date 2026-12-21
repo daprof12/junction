@@ -215,6 +215,13 @@ test('over HTTP: the owner can watch but not change, and partners see only their
 
     const a = (await call('POST', '/v1/admin/vendors', admin, { kind: 'insurer', name: 'One', contactName: 'c', phone: '1' })).data;
     const b = (await call('POST', '/v1/admin/vendors', admin, { kind: 'insurer', name: 'Two', contactName: 'c', phone: '1' })).data;
+    // A partner added from the desk gets no cars until approved.
+    assert.equal((await call('POST', `/v1/admin/fleet/cars/${car.id}/assign`, admin, { insurerId: a.id })).data.error.code, 'not_approved');
+    assert.equal((await call('POST', `/v1/admin/vendors/${a.id}/status`, admin, { action: 'approve' })).data.error.code, 'incomplete');
+    const signedIn = (await call('POST', '/v1/service/session', null, { name: 'One', key: a.portalKey })).data.token;
+    await call('POST', '/v1/service/profile', signedIn, { regNo: 'RC1', licenceNo: 'NAICOM/1', address: '1 Road', state: 'FCT', email: 'a@one.ng', services: ['comprehensive'], bankName: 'Access', accountNumber: '0123456789', accountName: 'One Ltd' });
+    await call('POST', `/v1/admin/vendors/${a.id}`, admin, { feeBps: 1000 });
+    assert.equal((await call('POST', `/v1/admin/vendors/${a.id}/status`, admin, { action: 'approve' })).status, 200);
     await call('POST', `/v1/admin/fleet/cars/${car.id}/assign`, admin, { insurerId: a.id });
     const policy = (await call('POST', `/v1/admin/fleet/cars/${car.id}/cover`, admin, { cover: 'comprehensive' })).data;
     assert.equal((await call('POST', '/v1/service/session', null, { name: 'One', key: b.portalKey })).status, 401);
@@ -224,6 +231,14 @@ test('over HTTP: the owner can watch but not change, and partners see only their
     assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, two, { accept: true, policyNo: 'x', premiumKobo: 1 })).status, 403);
     assert.equal((await call('GET', '/v1/admin/fleet', one)).status, 403);
     assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, one, { accept: true, policyNo: 'N1', premiumKobo: 100 })).status, 200);
+    // Our fee comes out of what we pay; the partner sees both figures and only their own cars.
+    const own = (await call('GET', '/v1/service/overview', one)).data;
+    assert.equal(own.bills[0].payableKobo, 90);
+    assert.equal(own.money.feeKobo, 10);
+    assert.equal(own.vehicles[0].plate, 'Z1');
+    const record = (await call('GET', `/v1/admin/vendors/${a.id}`, admin)).data;
+    assert.equal(record.vehicles.length, 1);
+    assert.equal((await call('GET', `/v1/admin/vendors/${a.id}`, one)).status, 403);
     await call('POST', `/v1/admin/vendors/${a.id}/key`, admin, {});
     assert.equal((await call('GET', '/v1/service/overview', one)).status, 401);
   } finally {

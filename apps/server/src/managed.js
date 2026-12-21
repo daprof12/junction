@@ -155,6 +155,7 @@ export class Managed {
     for (const [key, id, kind] of [['insurerId', insurerId, 'insurer'], ['workshopId', workshopId, 'workshop']]) {
       if (id === undefined || id === '') continue;
       const vendor = this.vendor(id);
+      if (vendor.status === 'PENDING') throw new AppError(409, 'not_approved', `${vendor.name} is not approved yet`);
       if (vendor.kind !== kind || !vendor.active) throw new AppError(400, 'bad_vendor', `Choose an active ${kind}`);
       if (key === 'workshopId' && this.openJob(v.id) && v.managed.workshopId !== id) throw new AppError(409, 'open_jobs', 'Finish the open workshop job first');
       v.managed[key] = id;
@@ -196,6 +197,7 @@ export class Managed {
     if (!vendor?.portalHash || !vendor.active || !timingSafeEqual(sha(String(key ?? '')), Buffer.from(vendor.portalHash, 'hex'))) {
       throw new AppError(401, 'unauthorised', 'Wrong name or portal key');
     }
+    vendor.lastSignInAt = this.now();
     return vendor;
   }
 
@@ -468,14 +470,14 @@ export class Managed {
     const v = this.fleet.vehicles.get(vehicleId);
     const bill = {
       id: randomUUID(), vendorId, vehicleId, companyId: v.companyId, agreementId: v.managed?.agreementId ?? null, kind, sourceId, what,
-      amountKobo, at: this.now(), dueAt: this.now() + RULES.billDueDays * DAY, paidAt: null, ref: '',
+      amountKobo, commissionKobo: Math.floor((amountKobo * (this.vendors.get(vendorId)?.feeBps ?? 0)) / 10000), at: this.now(), dueAt: this.now() + RULES.billDueDays * DAY, paidAt: null, ref: '',
     };
     this.bills.set(bill.id, bill);
   }
 
-  #billView(b) {
+  billView(b) {
     return {
-      ...b, vendorName: this.vendors.get(b.vendorId)?.name, plate: this.fleet.vehicles.get(b.vehicleId)?.plate,
+      ...b, payableKobo: b.amountKobo - (b.commissionKobo ?? 0), vendorName: this.vendors.get(b.vendorId)?.name, plate: this.fleet.vehicles.get(b.vehicleId)?.plate,
       overdue: !b.paidAt && b.dueAt < this.now(),
     };
   }
@@ -487,7 +489,7 @@ export class Managed {
     if ([...this.bills.values()].some((b) => b.vendorId === bill.vendorId && b.ref === reference)) throw new AppError(409, 'duplicate', 'That reference was used for another bill');
     Object.assign(bill, { paidAt: this.now(), ref: reference });
     this.#log('operations', 'recorded a payment to a service partner for', 'car', bill.vehicleId, reference);
-    return this.#billView(bill);
+    return this.billView(bill);
   }
 
   // Full service: money collected from drivers, less our fee, less costs the owner bears.
@@ -583,8 +585,9 @@ export class Managed {
       return {
         id: v.id, kind: v.kind, name: v.name, contactName: v.contactName, phone: v.phone,
         cars: this.#cars().filter((c) => c.managed[v.kind === 'insurer' ? 'insurerId' : 'workshopId'] === v.id).length,
-        weOweKobo: bills.reduce((n, b) => n + b.amountKobo, 0),
-        overdueKobo: bills.filter((b) => b.dueAt < this.now()).reduce((n, b) => n + b.amountKobo, 0),
+        status: !v.active ? 'SUSPENDED' : v.status === 'PENDING' ? 'PENDING' : 'APPROVED',
+        weOweKobo: bills.reduce((n, b) => n + b.amountKobo - (b.commissionKobo ?? 0), 0),
+        overdueKobo: bills.filter((b) => b.dueAt < this.now()).reduce((n, b) => n + b.amountKobo - (b.commissionKobo ?? 0), 0),
       };
     });
   }
@@ -611,7 +614,7 @@ export class Managed {
       agreements,
       cars: this.#cars().map((v) => this.#carView(v)).sort((a, b) => b.flags.length - a.flags.length),
       reports: [...this.reports.values()].filter((r) => r.status === 'NEW').map((r) => ({ ...r, plate: this.fleet.vehicles.get(r.vehicleId)?.plate, driverName: this.platform.drivers.get(r.driverId)?.name })),
-      bills: [...this.bills.values()].filter((b) => !b.paidAt).map((b) => this.#billView(b)).sort((a, b) => a.dueAt - b.dueAt),
+      bills: [...this.bills.values()].filter((b) => !b.paidAt).map((b) => this.billView(b)).sort((a, b) => a.dueAt - b.dueAt),
       vendors: this.vendorList(),
     };
   }
@@ -654,7 +657,7 @@ export class Managed {
       ...(insurer
         ? { policies: mine(this.policies).reverse(), claims: mine(this.claims).reverse() }
         : { jobs: mine(this.jobs).reverse().map((j) => ({ ...j, driver: OPEN_JOB.includes(j.status) ? contact(j.vehicleId) : null })) }),
-      bills: [...this.bills.values()].filter((b) => b.vendorId === vendorId).map((b) => this.#billView(b)).reverse(),
+      bills: [...this.bills.values()].filter((b) => b.vendorId === vendorId).map((b) => this.billView(b)).reverse(),
     };
   }
 

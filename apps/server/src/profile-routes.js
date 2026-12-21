@@ -10,7 +10,7 @@ export function staffMay(staffRole, path) {
   return staffRole === 'manager';
 }
 
-export async function profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places }) {
+export async function profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places, messaging }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -51,6 +51,7 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
     documents.removeAll(who.role, who.id);
     if (who.role === 'rider') documents.removeMedia(who.id);
     accounts.erase(who.role, who.id);
+    messaging?.erase(who.role, who.id);
     return { ok: true };
   }
 

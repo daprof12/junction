@@ -2,7 +2,9 @@
 // commission, salary), contracts, payment records, support desk and safety desk.
 // This records money; it never moves it. In memory, like platform.js.
 import { randomUUID } from 'node:crypto';
-import { AppError, CLASSES, cleanList } from './domain.js';
+import { AppError, CLASSES, cleanList, fuelOf } from './domain.js';
+
+export const CAR_SIDES = ['front', 'back', 'left', 'right'];
 import { companyBrand } from './brands.js';
 
 export const COMPANY_TYPES = ['fleet', 'dealer', 'operator', 'private_owner'];
@@ -154,15 +156,20 @@ export class Fleet {
     return v;
   }
 
-  editVehicle(companyId, vehicleId, { model, make, color, features, rangeKm }) {
+  editVehicle(companyId, vehicleId, { model, make, color, features, rangeKm, fuel }) {
     const v = this.#ownVehicle(companyId, vehicleId);
+    if (fuel !== undefined) {
+      v.fuel = fuelOf(fuel);
+      v.ev = v.fuel === 'ev';
+      if (!v.ev) v.rangeKm = 0;
+    }
     if (model !== undefined) v.model = text(model, 'Model', 40);
     if (features !== undefined) v.features = cleanList(features).filter((x) => x !== 'ev');
     if (make !== undefined) v.make = String(make).trim().slice(0, 30);
     if (color !== undefined) v.color = String(color).trim().slice(0, 30);
     if (rangeKm !== undefined) v.rangeKm = Math.max(0, Number(rangeKm) || 0);
     const contract = [...this.contracts.values()].find((c) => c.vehicleId === v.id && c.status === 'ACTIVE');
-    if (contract) Object.assign(this.platform.driver(contract.driverId), { features: v.features, rangeKm: v.rangeKm, make: v.make ?? '', model: v.model, color: v.color ?? '' });
+    if (contract) Object.assign(this.platform.driver(contract.driverId), { fuel: v.fuel, ev: v.ev, features: v.features, rangeKm: v.rangeKm, make: v.make ?? '', model: v.model, color: v.color ?? '' });
     return v;
   }
 
@@ -175,10 +182,13 @@ export class Fleet {
   }
 
   // Up to four photos and one video, shown to drivers choosing a car.
-  addVehicleMedia(companyId, vehicleId, save) {
+  addVehicleMedia(companyId, vehicleId, save, view = '') {
     const v = this.#ownVehicle(companyId, vehicleId);
     const item = save();
-    const media = v.media ?? [];
+    const side = item.mime.startsWith('image/') && CAR_SIDES.includes(view) ? view : '';
+    if (side) item.view = side;
+    // A new photo of a side takes the place of the old one.
+    const media = (v.media ?? []).filter((m) => !side || m.view !== side);
     const video = item.mime.startsWith('video/');
     const same = media.filter((m) => m.mime.startsWith('video/') === video);
     if (same.length >= (video ? 1 : 4)) throw new AppError(409, 'too_many', video ? 'Remove the current video first' : 'A car can have 4 photos. Remove one first.');
@@ -197,7 +207,7 @@ export class Fleet {
     return [...this.vehicles.values()].filter((v) => v.status === 'AVAILABLE' && this.companies.get(v.companyId)?.status === 'VERIFIED')
       .map((v) => ({
         id: v.id, companyId: v.companyId, companyName: this.company(v.companyId).name, vehicleClass: v.vehicleClass,
-        make: v.make, model: v.model, color: v.color, ev: v.ev, features: v.features, media: v.media ?? [], brand: companyBrand(this.company(v.companyId)),
+        make: v.make, model: v.model, color: v.color, ev: v.ev, fuel: fuelOf(v.fuel, v.ev), features: v.features, media: v.media ?? [], brand: companyBrand(this.company(v.companyId)),
       }));
   }
 
@@ -219,12 +229,13 @@ export class Fleet {
   }
 
   // ---- vehicles and plans ----
-  addVehicle(companyId, { plate, model, make, color, year, vehicleClass, ev, rangeKm, features }) {
+  addVehicle(companyId, { plate, model, make, color, year, vehicleClass, ev, fuel, rangeKm, features }) {
     const owner = this.#carOwner(companyId);
     if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    const power = fuelOf(fuel, ev);
     const vehicle = {
       id: randomUUID(), companyId, plate: text(plate, 'Plate', 12).toUpperCase(), model: text(model, 'Model', 40),
-      vehicleClass, ev: !!ev, rangeKm: Math.max(0, Number(rangeKm) || 0), status: 'AVAILABLE',
+      vehicleClass, fuel: power, ev: power === 'ev', rangeKm: power === 'ev' ? Math.max(0, Number(rangeKm) || 0) : 0, status: 'AVAILABLE',
       features: cleanList(features).filter((x) => x !== 'ev'),
       make: String(make ?? '').trim().slice(0, 30), color: String(color ?? '').trim().slice(0, 30),
     };
@@ -318,7 +329,7 @@ export class Fleet {
     application.status = 'APPROVED';
     Object.assign(driver, {
       partnerId: companyId, plate: vehicle.plate, vehicleClass: vehicle.vehicleClass,
-      ev: vehicle.ev, rangeKm: vehicle.rangeKm, hasVehicle: true, features: vehicle.features,
+      ev: vehicle.ev, fuel: fuelOf(vehicle.fuel, vehicle.ev), rangeKm: vehicle.rangeKm, hasVehicle: true, features: vehicle.features,
       make: vehicle.make ?? '', model: vehicle.model, color: vehicle.color ?? '',
       deliveries: CLASSES[vehicle.vehicleClass].modes.includes('delivery'),
     });
@@ -403,7 +414,7 @@ export class Fleet {
       if (!c) return [];
       return [{
         id: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.mode, driverName: this.platform.driver(o.driverId).name,
-        plate: this.vehicles.get(c.vehicleId)?.plate ?? '', km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo,
+        from: o.pickup.label ?? 'Pickup', to: o.dropoff.label ?? 'Drop-off', plate: this.vehicles.get(c.vehicleId)?.plate ?? '', km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo,
         commissionKobo: o.planCommissionKobo ?? 0,
       }];
     }).sort((a, b) => b.at - a.at).slice(0, 200);

@@ -5,7 +5,7 @@ import { COLOURS, car3dPicture } from '/car3d.js';
 
 export const MAKES = ['Toyota', 'Honda', 'Kia', 'Hyundai', 'Nissan', 'Mercedes-Benz', 'Ford', 'Peugeot', 'Volkswagen', 'Lexus', 'Suzuki', 'BYD', 'Innoson (IVM)', 'Bajaj', 'TVS', 'Qlink', 'Haojue', 'Other'];
 export { COLOURS };
-export const CLASS_NAMES = { economy: 'Economy car', comfort: 'Comfort car', keke: 'Keke', bike: 'Motorbike', van: 'Van' };
+export const CLASS_NAMES = { economy: 'Economy car', comfort: 'Comfort car', keke: 'Keke', bike: 'Motorbike', van: 'Van', truck: 'Truck' };
 
 const picker = (empty, list) => el('select', {}, el('option', { value: '', textContent: empty }), ...list.map((x) => el('option', { value: x, textContent: x })));
 export const makePicker = (value = '') => Object.assign(picker('Choose brand', MAKES), { value });
@@ -33,3 +33,6 @@ export function carBlock(v, photo = null) {
       el('span', { className: 'cartext' }, el('strong', { textContent: title }), el('span', { className: 'muted', textContent: details })),
       el('span', { className: 'plate', textContent: v.plate })));
 }
+
+export const FUEL_NAMES = { fuel: 'Fuel (petrol, diesel or gas)', ev: 'Electric', hybrid: 'Hybrid' };
+export const SIDE_NAMES = { front: 'Front', back: 'Back', left: 'Left side', right: 'Right side' };

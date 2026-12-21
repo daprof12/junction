@@ -1,16 +1,18 @@
 // The dashboard for car owners and companies. Every action opens a short pop-up flow;
 // the pages underneath only show where things stand.
-import { $, api, board, button, card, el, empty, h2, modal, naira, p, render, row, skeleton, stats, backStep } from '/common.js';
+import { $, api, board, button, card, el, empty, h2, modal, naira, p, render, row, skeleton, stats, backStep, menu, screenRow } from '/common.js';
 import { cameBack, walletCard } from '/wallet.js';
-import { carPicture, colourPicker, makePicker, CLASS_NAMES } from '/car.js';
+import { carPicture, colourPicker, makePicker, CLASS_NAMES, FUEL_NAMES, SIDE_NAMES } from '/car.js';
 import { car3dPicture } from '/car3d.js';
 import { signInCard } from '/account.js';
-import { companyDetails, documentsCard, teamCard } from '/profile.js';
-import { assistantPanel, choices, field, needChecks, needsText, carFile, planTerms, signUpRows, ticketCard } from '/widgets.js';
-import { ARRANGEMENTS, TYPES, USAGES, carForm, carTitle, nameOf, pick, signUpCompany } from '/company-signup.js';
+import { addStaffForm, companyDetails, documentsCard, teamCard } from '/profile.js';
+import { connectionScreen } from '/connect.js';
+import { assistantPanel, choices, field, needChecks, needsText, carFile, planTerms, signUpRows, ticketCard, filePreview } from '/widgets.js';
+import { ARRANGEMENTS, TYPES, USAGES, carForm, carTitle, nameOf, pick, sendShots, signUpCompany } from '/company-signup.js';
+import { inboxCard, pushOff } from '/messaging.js';
 
 let token = localStorage.getItem('company');
-const TABS = ['Home', 'Cars', 'Drivers', 'Earnings', 'Wallet', 'Junction service', 'Support', 'Settings'];
+const TABS = ['Home', 'Cars', 'Drivers', 'Trips', 'Earnings', 'Wallet', 'Junction service', 'Support', 'Settings'];
 let tab = cameBack ? 'Wallet' : 'Home';
 const DRIVER_VIEWS = ['Applications', 'On contract', 'Offers', 'Bonuses'];
 let view = 'Applications';
@@ -50,7 +52,8 @@ function confirmBox(title, text, action, yes = 'Yes', kind = 'danger') {
   }, kind), box.act('Cancel', () => box.close(), 'link'));
 }
 
-function signOut() {
+async function signOut() {
+  await pushOff(token);
   localStorage.removeItem('company');
   location.reload();
 }
@@ -58,7 +61,7 @@ function signOut() {
 // ---- sign in and register ----
 function askSignIn() {
   $('extra').replaceChildren();
-  $('view').replaceChildren(p('Put your parked cars to work. Sign in or register with your business phone number.'),
+  $('view').replaceChildren(p('Put your parked cars to work.'),
     signInCard('company', (res) => {
       if (res.registered) {
         localStorage.setItem('company', res.token);
@@ -78,8 +81,10 @@ function addCar() {
   const form = carForm();
   box.show('Add a car', ...form.nodes, box.act('Save car', async () => {
     const car = await send('/v1/company/vehicles', form.read());
+    const failed = await sendShots(token, car.id, form.files());
     await load();
     showCar(box, car.id);
+    if (failed.length) $('error').textContent = `Some files were not sent. ${failed[0]}`;
   }, 'primary'));
 }
 
@@ -95,15 +100,16 @@ function showCar(box, id) {
   };
   box.show(v.plate,
     el('div', { className: 'carstage' }, carPicture(v.vehicleClass, v.color)),
-    row('Car', carTitle(v)), row('Type', CLASS_NAMES[v.vehicleClass]), row('Status', (CAR_STATUS[v.status] ?? [words(v.status)])[0]),
+    row('Car', carTitle(v)), row('Type', CLASS_NAMES[v.vehicleClass]), row('Runs on', FUEL_NAMES[v.fuel ?? (v.ev ? 'ev' : 'fuel')]), row('Status', (CAR_STATUS[v.status] ?? [words(v.status)])[0]),
     driver ? row('Driver', driver.name) : null,
     v.features.length ? row('Extras', needsText(v.features)) : null,
-    media.length ? el('div', { className: 'gallery' }, ...media.map((m) => el('figure', { className: m.mime.startsWith('video/') ? 'wide' : '' },
+    media.length ? el('div', { className: 'gallery' }, ...media.map((m) => el('figure', { className: `removable${m.mime.startsWith('video/') ? ' wide' : ''}` },
       carFile(token, v.id, m),
-      can.edit ? box.act('Remove', async () => {
+      m.view ? el('figcaption', { className: 'muted', textContent: SIDE_NAMES[m.view] }) : null,
+      can.edit ? box.act('✕', async () => {
         await send(`/v1/company/vehicles/${v.id}/media/remove`, { mediaId: m.id });
         await again();
-      }, 'link') : null))) : p('No photos yet. Cars with photos get chosen first.', 'warn'),
+      }, 'x') : null))) : p('No photos yet. Cars with photos get chosen first.', 'warn'),
     can.edit ? box.act('Add photo or video', () => photoStep(box, v), 'primary') : null,
     can.edit ? box.act('Edit details', () => editStep(box, v)) : null,
     can.edit && v.status === 'AVAILABLE' ? box.act('Remove from fleet', () => removeStep(box, v), 'danger') : null);
@@ -112,11 +118,13 @@ function showCar(box, id) {
 function photoStep(box, v) {
   const file = el('input', { type: 'file', accept: 'image/jpeg,image/png,video/mp4,video/quicktime,video/webm' });
   file.setAttribute('aria-label', `Photo or video of ${v.plate}`);
+  const side = choices([...Object.entries(SIDE_NAMES), ['', 'Inside, or a video']]);
+  side.setAttribute('aria-label', 'Which side');
   box.show('Add a photo or video',
     p('Drivers see these when choosing a car. Up to 4 photos (5 MB each) and 1 video (20 MB). Keep people, plates and papers out of view.', 'muted'),
-    file, box.act('Upload', async () => {
+    side, file, filePreview(file, { label: 'Chosen file' }), box.act('Upload', async () => {
       need(file.files[0], 'Choose a file first');
-      await sendFile(`/v1/company/vehicles/${v.id}/media`, file.files[0]);
+      await sendFile(`/v1/company/vehicles/${v.id}/media?view=${side.value}`, file.files[0]);
       await load();
       showCar(box, v.id);
     }, 'primary'), box.act('Back', () => showCar(box, v.id), 'link'));
@@ -130,8 +138,11 @@ function editStep(box, v) {
   const paint = colourPicker(v.color ?? '');
   paint.setAttribute('aria-label', 'Colour');
   const has = needChecks(v.features, ['ev']);
-  box.show(`Edit ${v.plate}`, brand, model, paint, ...has.nodes, box.act('Save changes', async () => {
-    await send(`/v1/company/vehicles/${v.id}/update`, { model: model.value, make: brand.value, color: paint.value, features: has.values() });
+  const fuel = choices(Object.entries(FUEL_NAMES));
+  fuel.value = v.fuel ?? (v.ev ? 'ev' : 'fuel');
+  fuel.setAttribute('aria-label', 'Runs on');
+  box.show(`Edit ${v.plate}`, brand, model, paint, fuel, ...has.nodes, box.act('Save changes', async () => {
+    await send(`/v1/company/vehicles/${v.id}/update`, { model: model.value, make: brand.value, color: paint.value, fuel: fuel.value, features: has.values() });
     await load();
     showCar(box, v.id);
   }, 'primary'), box.act('Back', () => showCar(box, v.id), 'link'));
@@ -580,6 +591,28 @@ function service() {
 }
 
 // ---- support ----
+// What the company's drivers are doing now, what they have done, and what was reported about it.
+function tripsTab(d) {
+  const at = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
+  const live = extra.orders.filter((o) => ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'].includes(o.state));
+  const past = extra.orders.filter((o) => !live.includes(o));
+  const line = (o) => card(row(`${o.driverName} · ${o.plate}`, naira(o.fareKobo)), p(`${o.from} → ${o.to}`), p(`${o.id} · ${words(o.state)} · ${at(o.at)}`, 'muted'));
+  const reports = [...d.incidents.map((i) => [i.at, 'SOS alert', i.driverName, i.status]), ...d.disputes.map((x) => [x.at, words(x.reason), x.driverName, x.status])].sort((a, b) => b[0] - a[0]);
+  const download = () => {
+    const cell = (v) => `"${String(v).replace(/^([=+\-@])/, "'$1").replaceAll('"', '""')}"`;
+    const table = [['Trip', 'Date', 'Driver', 'Plate', 'From', 'To', 'State', 'Km', 'Fare', 'Your commission'],
+      ...extra.orders.map((o) => [o.id, at(o.at), o.driverName, o.plate, o.from, o.to, o.state, o.km, o.fareKobo / 100, o.commissionKobo / 100])];
+    el('a', { href: URL.createObjectURL(new Blob([table.map((r) => r.map(cell).join(',')).join('\n')], { type: 'text/csv' })), download: 'trips.csv' }).click();
+  };
+  return [
+    heading('Trips and reports'),
+    h2(`Live now (${live.length})`), live.length ? board(...live.map(line)) : empty('No driver is on a trip at the moment.'),
+    h2(`Finished (${past.length})`), past.length ? board(...past.map(line)) : empty('Completed and cancelled trips show here.'),
+    h2(`Reports (${reports.length})`), reports.length ? card(...reports.map(([t, what, who, status]) => row(`${at(t)} · ${what} · ${who}`, words(status)))) : empty('No alerts or trip reports.'),
+    extra.orders.length ? button('Download trips (CSV)', download) : null,
+  ];
+}
+
 function support(d) {
   const quiet = !d.incidents.length && !d.tickets.length && !d.disputes.length;
   return [
@@ -607,7 +640,7 @@ function brandCard(company) {
   colour.oninput = draw;
   draw();
   return card(h2('Brand on the map'), p('Riders see your cars in this colour with your logo. Use a square logo you own, up to 1 MB.', 'muted'), stage,
-    ...(can.owner ? [el('p', { className: 'muted', textContent: 'Colour' }), colour, el('p', { className: 'muted', textContent: 'Logo' }), logo,
+    ...(can.owner ? [el('p', { className: 'muted', textContent: 'Colour' }), colour, el('p', { className: 'muted', textContent: 'Logo' }), logo, filePreview(logo, { label: 'Logo' }),
       button('Save brand', async () => {
         await send('/v1/company/brand', { color: colour.value });
         if (logo.files[0]) {
@@ -620,7 +653,16 @@ function brandCard(company) {
 
 let settingsNode = null;
 function settings(d) {
-  settingsNode ??= el('div', {}, companyDetails(token, d.company, can.owner), brandCard(d.company), documentsCard(token, can.edit), teamCard(token), button('Sign out', signOut));
+  const c = d.company;
+  const mine = c.type === 'private_owner' ? 'Your details' : 'Company details';
+  settingsNode ??= el('div', {},
+    menu('Account',
+      screenRow({ icon: 'Account', label: mine, hint: c.contactName, build: () => companyDetails(token, c, can.owner) }),
+      screenRow({ icon: 'car', label: 'Brand on the map', hint: 'Colour and logo riders see', build: () => brandCard(c) }),
+      screenRow({ icon: 'inApp', label: 'Team and activity', hint: 'Who can sign in, and what they did', build: () => teamCard(token) }),
+      can.owner ? screenRow({ icon: 'Account', label: 'Add a staff member', hint: 'Give someone their own sign-in', build: () => addStaffForm(token, () => document.querySelector('dialog.modal')?.close()) }) : null,
+      can.owner ? screenRow({ icon: 'doc', label: 'System connection', hint: 'API key and webhooks for your fleet software', build: () => connectionScreen(token) }) : null),
+    documentsCard(token, can.edit), button('Sign out', signOut));
   return [settingsNode];
 }
 
@@ -653,7 +695,7 @@ function waiting(d, docs) {
   }
 }
 
-const PAGES = { Home: home, Cars: cars, Drivers: drivers, Earnings: earnings, Wallet: wallet, 'Junction service': service, Support: support, Settings: settings };
+const PAGES = { Home: home, Cars: cars, Drivers: drivers, Trips: tripsTab, Earnings: earnings, Wallet: wallet, 'Junction service': service, Support: support, Settings: settings };
 
 // What a tab needs beyond the dashboard itself.
 async function extras() {
@@ -662,7 +704,7 @@ async function extras() {
     return { managed, wallet: money };
   }
   if (tab === 'Junction service') return { managed: await api('/v1/company/managed', { token }) };
-  if (tab === 'Earnings') return { orders: await api('/v1/company/orders', { token }) };
+  if (tab === 'Earnings' || tab === 'Trips') return { orders: await api('/v1/company/orders', { token }) };
   return {};
 }
 
@@ -692,7 +734,7 @@ async function load() {
       if (name === TABS[0] && tab !== name) backStep(b);
       return b;
     }));
-    return [head, nav, ...PAGES[tab](d).filter(Boolean)];
+    return [head, nav, tab === 'Home' ? inboxCard(token) : null, ...PAGES[tab](d).filter(Boolean)].filter(Boolean);
   }, verified ? tab : 'wait');
 }
 
@@ -708,6 +750,8 @@ async function poll() {
   setTimeout(poll, 4000);
 }
 
-if (token) $('extra').replaceChildren(assistantPanel(() => token));
+$('error').textContent = sessionStorage.getItem('signupNote') ?? '';
+sessionStorage.removeItem('signupNote');
+if (token) $('extra').replaceChildren(menu('Help', screenRow({ icon: 'chat', label: 'Ask the assistant', hint: 'Quick answers about using Junction', build: () => assistantPanel(() => token) })));
 else askSignIn();
 poll();

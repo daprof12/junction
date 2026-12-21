@@ -1,6 +1,7 @@
 // Shared panels: navigation link, SOS, support desk, help assistant.
 // They live outside #view so screen refreshes do not wipe what someone is typing.
-import { $, api, button, card, el, h2, naira, p, row } from '/common.js';
+import { $, api, button, card, el, h2, naira, p, row, menu, screenRow } from '/common.js';
+import { SIDE_NAMES } from '/car.js';
 
 export const field = (id, label, input) => [el('label', { htmlFor: id, textContent: label }), Object.assign(input, { id })];
 export const choices = (pairs) => el('select', {}, ...pairs.map(([value, textContent]) => el('option', { value, textContent })));
@@ -44,18 +45,11 @@ export const mediaView = (src, mime) => (mime.startsWith('video/')
   ? el('video', { src, controls: true, playsInline: true, preload: 'metadata' })
   : el('img', { src, alt: 'The package' }));
 
-const panel = (title, ...children) => el('details', { className: 'card' }, el('summary', { textContent: title }), ...children);
-
-// Always open: nobody should have to find a fold in an emergency.
-export function safetyPanel(token) {
-  return el('div', { className: 'safety' }, button('SOS – I need help', () => raiseSos(token()), 'sos'));
-}
-
 export function assistantPanel(token) {
   const question = el('input', { maxLength: 1000, placeholder: 'e.g. Why do I need a PIN?' });
   const log = el('div');
   log.setAttribute('aria-live', 'polite');
-  return panel('Ask the assistant',
+  return el('div', {},
     ...field('question', 'Your question', question),
     button('Ask', async () => {
       const asked = question.value;
@@ -84,19 +78,20 @@ export function supportPanel(token) {
     const tickets = await api('/v1/tickets', { token: token() });
     list.replaceChildren(...tickets.map((t) => ticketCard(t, token, load, false)));
   };
-  const node = panel('Contact support',
+  const node = el('div', {},
     ...field('subject', 'Subject', subject), ...field('message', 'What happened?', message),
     button('Send', async () => {
       await api('/v1/tickets', { method: 'POST', token: token(), body: { subject: subject.value, message: message.value } });
       subject.value = message.value = '';
       await load();
     }), list);
-  node.addEventListener('toggle', () => node.open && load().catch((e) => ($('error').textContent = e.message)));
+  load().catch((e) => ($('error').textContent = e.message));
   return node;
 }
 
 export const WAYS = [
   ['own', 'My own car', 'You bring the car and keep the fare, less fees'],
+  ['find_car', 'I need a car', 'Tell us what you want and we match you with one'],
   ['company_car', 'A company car', 'Drive a company’s car on salary or a share of fares'],
   ['drive_to_own', 'Drive to own', 'Pay over time and the car becomes yours'],
   ['rent_to_drive', 'Rent to drive', 'Rent a car and keep what you earn above the rent'],
@@ -143,6 +138,58 @@ export function planTerms(t) {
 const NEEDS = [['ac', 'Air conditioning'], ['large_boot', 'Large boot'], ['six_seats', '6 or more seats'], ['child_seat', 'Child seat'], ['ev', 'Electric']];
 export const needsText = (list) => NEEDS.filter(([id]) => list.includes(id)).map(([, label]) => label).join(', ');
 
+// A preview with an X on its corner that takes the file off again.
+export function removable(media, onRemove, label = 'Remove') {
+  const x = el('button', { type: 'button', className: 'x', textContent: '✕', onclick: onRemove });
+  x.setAttribute('aria-label', label);
+  return el('div', { className: 'removable' }, media, x);
+}
+
+// Shows what was picked in a file input. The X clears the input again.
+export function filePreview(input, { label = 'Chosen file', limit, onChange } = {}) {
+  const shown = el('div', { className: 'gallery' });
+  const draw = () => {
+    shown.querySelectorAll('img, video').forEach((n) => URL.revokeObjectURL(n.src));
+    const file = input.files[0];
+    if (!file) shown.replaceChildren();
+    else {
+      const media = file.type.startsWith('video/') ? el('video', { src: URL.createObjectURL(file), controls: true, playsInline: true })
+        : file.type.startsWith('image/') ? el('img', { src: URL.createObjectURL(file), alt: label })
+          : el('p', { className: 'filename', textContent: file.name });
+      shown.replaceChildren(removable(media, () => {
+        input.value = '';
+        draw();
+      }, `Remove ${label.toLowerCase()}`));
+    }
+    onChange?.();
+  };
+  input.addEventListener('change', () => {
+    $('error').textContent = '';
+    if (limit && input.files[0]?.size > limit * 1024 * 1024) {
+      input.value = '';
+      $('error').textContent = `That file is too big. The limit is ${limit} MB.`;
+    }
+    draw();
+  });
+  return shown;
+}
+
+// Photos of the four sides and a short video of a car. Previews show what was picked.
+export function carShots() {
+  const shot = (key, label, accept, limit) => {
+    const input = el('input', { type: 'file', accept });
+    return { key, input, nodes: [...field(`shot-${key}`, label, input), filePreview(input, { label, limit })] };
+  };
+  const photos = Object.entries(SIDE_NAMES).map(([key, name]) => shot(key, `Photo: ${name.toLowerCase()}`, 'image/jpeg,image/png', 5));
+  const video = shot('video', 'Short video around the car (optional)', 'video/mp4,video/quicktime,video/webm', 20);
+  return {
+    nodes: [p('One photo of each side, up to 5 MB each. The video can be up to 20 MB.', 'muted'), ...photos.flatMap((x) => x.nodes), ...video.nodes],
+    complete: () => photos.every((x) => x.input.files[0]),
+    // [side or 'video', file] for each one picked
+    files: () => [...photos, video].filter((x) => x.input.files[0]).map((x) => [x.key, x.input.files[0]]),
+  };
+}
+
 export const checkbox = (label, checked, onchange) => {
   const box = el('input', { type: 'checkbox', checked, onchange: () => onchange?.(box.checked) });
   return { box, node: el('label', { className: 'check' }, box, ` ${label}`) };
@@ -152,4 +199,62 @@ export const checkbox = (label, checked, onchange) => {
 export function needChecks(selected = [], skip = []) {
   const boxes = NEEDS.filter(([id]) => !skip.includes(id)).map(([id, label]) => ({ id, ...checkbox(label, selected.includes(id)) }));
   return { nodes: boxes.map((b) => b.node), values: () => boxes.filter((b) => b.box.checked).map((b) => b.id) };
+}
+
+// The help rows at the foot of an Account page.
+export const helpMenu = (token, deleteScreen) => menu('Help and account',
+  screenRow({ icon: 'inApp', label: 'Contact support', hint: 'Send a problem to our team', build: () => supportPanel(token) }),
+  screenRow({ icon: 'chat', label: 'Ask the assistant', hint: 'Quick answers about using Junction', build: () => assistantPanel(token) }),
+  screenRow({ icon: 'trash', label: 'Delete my account', tone: 'risk', build: deleteScreen }));
+
+// A car as one insurer or workshop knows it.
+export function carRecordCard(v) {
+  const when = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium' });
+  const words = (x) => String(x).toLowerCase().replaceAll('_', ' ');
+  return el('details', { className: 'carrecord' },
+    el('summary', { textContent: `${v.plate} · ${v.model}${v.current ? '' : ' · past'}` }),
+    row('Owner', v.owner), v.driver ? row('Driver', v.driver) : null,
+    v.odometerKm === null ? null : row('Odometer', `${v.odometerKm.toLocaleString('en-NG')} km`),
+    v.service ? row('Next service', `${v.service.dueKm.toLocaleString('en-NG')} km or ${when(v.service.dueAt)}${v.service.overdue ? ' · DUE' : ''}`) : null,
+    v.insuredUntil ? row('Insured until', when(v.insuredUntil)) : null,
+    row(v.jobs ? 'Jobs' : 'Claims', String(v.jobs || v.claims)), row('Billed', naira(v.billedKobo)),
+    ...v.driverReports.map((r) => row(`Driver reported ${r.type}: ${r.note}`, when(r.at))),
+    ...v.history.map((h) => row(`${words(h.what)}${h.note ? ` · ${h.note}` : ''}`, when(h.at))));
+}
+
+export function downloadCsv(name, table) {
+  // A leading quote stops a spreadsheet reading typed text as a formula.
+  const cell = (v) => `"${String(v ?? '').replace(/^([=+\-@])/, "'$1").replaceAll('"', '""')}"`;
+  el('a', { href: URL.createObjectURL(new Blob([table.map((r) => r.map(cell).join(',')).join('\n')], { type: 'text/csv' })), download: name }).click();
+}
+
+const SERVICE_NAMES = { comprehensive: 'Comprehensive cover', third_party: 'Third party cover', servicing: 'Routine servicing', mechanical: 'Mechanical repairs', electrical: 'Electrical', body: 'Body and paint', tyres: 'Tyres', ev: 'Electric vehicles' };
+
+// The business details of an insurer or workshop. save(values) makes the one button that sends them.
+export function vendorForm(v, { kind, choices: offered, maxFeeBps, fee = false, bank = false }, save) {
+  const boxes = {};
+  const text = (key, label, max, type = 'text') => {
+    boxes[key] = el('input', { value: v[key] ?? '', maxLength: max, type });
+    return field(`v-${key}`, label, boxes[key]);
+  };
+  const services = offered.map((id) => ({ id, ...checkbox(SERVICE_NAMES[id], v.services?.includes(id)) }));
+  const rate = el('input', { type: 'number', min: 0, max: maxFeeBps / 100, step: '0.5', value: (v.feeBps ?? 0) / 100 });
+  const account = v.bank ?? {};
+  const pay = bank ? ['bankName', 'accountNumber', 'accountName'].map((key) => [key, el('input', { value: account[key] ?? '', maxLength: key === 'accountNumber' ? 10 : 80, inputMode: key === 'accountNumber' ? 'numeric' : 'text' })]) : [];
+  const PAY = { bankName: 'Bank', accountNumber: 'Account number (10 digits)', accountName: 'Account name' };
+  const values = () => ({
+    ...Object.fromEntries(Object.entries(boxes).map(([k, box]) => [k, box.value])),
+    services: services.filter((s) => s.box.checked).map((s) => s.id),
+    ...(fee && { feeBps: Math.round(Number(rate.value) * 100) }),
+    ...Object.fromEntries(pay.map(([k, box]) => [k, box.value])),
+  });
+  return [
+    ...text('regNo', 'CAC registration number', 30), ...(kind === 'insurer' ? text('licenceNo', 'Insurance licence number (NAICOM)', 40) : []),
+    ...text('contactName', 'Contact person', 60), ...text('phone', 'Phone', 20, 'tel'), ...text('email', 'Email', 80, 'email'),
+    ...text('address', 'Address', 160), ...text('state', 'State', 30),
+    el('p', { className: 'muted', textContent: kind === 'insurer' ? 'Cover offered' : 'Work done' }), ...services.map((s) => s.node),
+    ...(fee ? field('v-fee', `Junction’s fee, % of each bill (at most ${maxFeeBps / 100})`, rate) : []),
+    ...pay.flatMap(([key, box]) => field(`v-${key}`, PAY[key], box)),
+    save(values),
+  ];
 }

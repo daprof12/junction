@@ -3,7 +3,7 @@
 export const COLOURS = { White: '#f5f5f2', Black: '#1c1d1f', Silver: '#c3c7cb', Grey: '#7d8287', Blue: '#1f5fbf', Red: '#c0302b', Green: '#1d7a4f', Yellow: '#f2c014', Brown: '#7a5232' };
 
 const NS = 'http://www.w3.org/2000/svg';
-const s = (tag, attrs, ...children) => {
+export const s = (tag, attrs, ...children) => {
   const node = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   node.append(...children);
@@ -29,6 +29,13 @@ const MODELS = {
     body: [[-23, 9.6, 3.4, 11], [-22, 10.2, 2.8, 11.4], [-9, 10.4, 2.6, 11.4], [8, 10.4, 2.6, 11.4], [16, 10.2, 2.7, 10.8], [21.5, 9.6, 3, 9], [23.2, 8, 3.8, 7.6]],
     cabin: [[-22.6, 9.8, 9, 11.2, 21], [-21, 10, 9.2, 11.2, 22.6], [-6, 10.2, 9.4, 11.2, 23], [8, 10.2, 9.3, 11.2, 22.6], [13, 10, 8.8, 11, 21], [20, 9.6, 8.4, 9.8, 10.4]],
     wheels: [[-14, 9.1, 4.6], [14.5, 9.1, 4.6]], mirrors: 15.5, doors: [-13, -1, 10], badge: [-7, 7],
+  },
+  // A cab in front and a box for the load behind it.
+  truck: {
+    body: [[-23, 8.4, 4, 8.4], [8, 8.4, 4, 8.4], [10, 10.2, 3, 11], [20, 10, 3, 10.6], [23, 9, 3.6, 9]],
+    cabin: [[10.2, 9.8, 9, 11, 18.5], [12, 10, 9.2, 11, 20], [18, 9.6, 8.6, 10.6, 19], [22.4, 9, 8, 9.4, 10]],
+    cargo: [[-23.5, 10.6, 8, 22], [8.5, 10.6, 8, 22]],
+    wheels: [[-15, 9.2, 4.8], [16, 9.2, 4.8]], mirrors: 19, badge: [-7, 15],
   },
   keke: {
     body: [[-17, 8, 3.4, 9], [-15.5, 9, 2.8, 10], [2, 9, 2.8, 10], [9, 8, 3, 10], [14, 5.4, 3.4, 9.4], [17, 3.4, 4.4, 7.8]],
@@ -308,6 +315,10 @@ export function car3d(vehicle, heading = 115) {
       { node: line([-7, 0, 11.6], [0, 0, 11.6], '#1b1f23', 3.2) });
   }
 
+  const box = model.cargo ? bodyFaces(cam, model.cargo, vehicle.brand ? paint : '#e4e7ea') : [];
+  // Seen from behind, the box hides the cab; from the front, the cab is nearer.
+  const boxBehind = model.cargo && cam.depth([-8, 0, 15]) < cam.depth([16, 0, 15]);
+
   return s('g', {},
     ...shadow,
     ...extras.filter((e) => e.far).map((e) => e.node),
@@ -316,10 +327,39 @@ export function car3d(vehicle, heading = 115) {
     ...flank(cam, model, width, paint),
     ...arches,
     ...lamps(cam, model.body),
+    ...(boxBehind ? box : []),
     ...draw(near),
     ...cabinNodes(cam, model.cabin, paint, model.open),
+    ...(boxBehind ? [] : box),
     ...extras.filter((e) => !e.far).map((e) => e.node),
-    ...(vehicle.brand ? [badge(cam, vehicle.brand, model.badge, width + 0.15)] : []));
+    ...(vehicle.brand ? [badge(cam, vehicle.brand, model.badge, Math.max(width, model.cargo?.[0][1] ?? 0) + 0.15)] : []));
 }
 
 export const car3dPicture = (vehicle) => s('svg', { viewBox: '-31 -21 62 40', class: 'car3d', role: 'img', 'aria-label': `${vehicle.brand?.name ?? ''} ${vehicle.color ?? ''} car`.trim() }, car3d(vehicle));
+
+// A parcel seen from the same height as the cars: top, two sides and a strip of tape.
+function parcelArt() {
+  const card = '#d99a4e';
+  const face = (points, light, fill = card) => polygon(points, tone(fill, light));
+  return s('g', {},
+    s('ellipse', { cx: 0, cy: 13, rx: 21, ry: 5, fill: '#000000', 'fill-opacity': 0.12 }),
+    face([[-18, -8], [0, -1], [0, 17], [-18, 9]], -0.04),
+    face([[0, -1], [18, -8], [18, 9], [0, 17]], -0.22),
+    face([[-18, -8], [0, -16], [18, -8], [0, -1]], 0.28),
+    face([[-11, -11.1], [-7, -12.9], [11, -5.3], [7, -3.7]], 0.2, '#f4e3b8'),
+    face([[7, -3.7], [11, -5.3], [11, 2], [7, 3.6]], -0.05, '#f4e3b8'));
+}
+
+// Head and shoulders, for the passengers above a shared car.
+const rider = (x, y, colour) => s('g', {},
+  s('path', { d: `M${x - 6.5} ${y + 11} a6.5 6.5 0 0 1 13 0 z`, fill: tone(colour, -0.15) }),
+  s('circle', { cx: x, cy: y, r: 4.6, fill: colour }),
+  s('circle', { cx: x - 1.4, cy: y - 1.5, r: 1.6, fill: tone(colour, 0.55) }));
+
+// The pictures on the Ride, Share and Send tabs.
+export function modeArt(mode) {
+  const art = mode === 'delivery' ? [parcelArt()]
+    : mode === 'share' ? [rider(-9, -20, '#1f5fbf'), rider(8, -22, '#1d7a4f'), car3d({ vehicleClass: 'economy', color: 'Yellow' })]
+      : [car3d({ vehicleClass: 'economy', color: 'Yellow' })];
+  return s('svg', { viewBox: mode === 'share' ? '-31 -28 62 47' : mode === 'delivery' ? '-25 -19 50 39' : '-31 -21 62 40', class: 'modeart', 'aria-hidden': 'true' }, ...art);
+}

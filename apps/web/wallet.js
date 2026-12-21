@@ -1,5 +1,6 @@
 // The wallet, for riders, drivers and car owners: balance, adding money, withdrawing and history.
 import { api, button, card, el, empty, h2, modal, naira, p, row } from '/common.js';
+import { filePreview } from '/widgets.js';
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric' });
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
@@ -104,7 +105,7 @@ function withdraw(token, post, redraw) {
     box.show('Confirm your identity',
       identity.status === 'REJECTED' ? p(`Not accepted: ${identity.reason}`, 'warn') : null,
       p('Money is only paid to a bank account in the name on your NIN.', 'muted'), name, nin,
-      p(w.identity.hasDocument ? 'Your NIN slip is on file. Add a new one only if it has changed.' : 'Add a photo or PDF of your NIN slip.', 'muted'), file,
+      p(w.identity.hasDocument ? 'Your NIN slip is on file. Add a new one only if it has changed.' : 'Add a photo or PDF of your NIN slip.', 'muted'), file, filePreview(file, { label: 'NIN slip' }),
       box.act('Send for checking', async () => {
         if (file.files[0]) {
           const res = await fetch(`/v1/documents?type=${identity.documentType}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: file.files[0] });

@@ -22,7 +22,7 @@ export function demoPartners(env = process.env) {
 export const DEMO_LOOKS = Object.fromEntries([
   ['ABJ-505-EV', 'BYD', 'Dolphin', 'White'], ['ABJ-606-CC', 'Bajaj', 'RE', 'Yellow'], ['ABJ-707-BK', 'TVS', 'HLX 125', 'Red'],
   ['ABJ-808-VN', 'Toyota', 'HiAce', 'White'], ['ABJ-101-EV', 'Hyundai', 'Kona Electric', 'Blue'], ['ABJ-202-CC', 'Toyota', 'Corolla', 'Silver'],
-  ['ABJ-303-JN', 'Honda', 'Accord', 'Black'], ['ABJ-404-KK', 'TVS', 'King', 'Green'],
+  ['ABJ-303-JN', 'Honda', 'Accord', 'Black'], ['ABJ-404-KK', 'TVS', 'King', 'Green'], ['ABJ-909-TK', 'Ford', 'Cargo', 'Blue'],
 ].map(([plate, make, model, color]) => [plate, { make, model, color }]));
 
 export function seedBots(platform) {
@@ -31,12 +31,15 @@ export function seedBots(platform) {
     { name: 'Tunde (bot)', plate: 'ABJ-606-CC', partnerId: 'citycab', place: 'cbd', vehicleClass: 'keke', nudge: [0.012, -0.01] },
     { name: 'Ngozi (bot)', plate: 'ABJ-707-BK', partnerId: null, place: 'wuse2', vehicleClass: 'bike', nudge: [-0.006, 0.009] },
     { name: 'Sani (bot)', plate: 'ABJ-808-VN', partnerId: null, place: 'jabi', vehicleClass: 'van', features: ['large_boot'], nudge: [0.006, 0.01] },
+    { name: 'Bala (bot)', plate: 'ABJ-909-TK', partnerId: null, place: 'garki', vehicleClass: 'truck', nudge: [-0.008, 0.007] },
     { name: 'Musa (bot)', plate: 'ABJ-101-EV', partnerId: 'voltfleet', ev: true, rangeKm: 220, place: 'maitama' },
     { name: 'Chidi (bot)', plate: 'ABJ-202-CC', partnerId: 'citycab', place: 'garki', features: ['ac', 'large_boot'] },
     { name: 'Halima (bot)', plate: 'ABJ-303-JN', partnerId: null, place: 'jabi', vehicleClass: 'comfort' },
     { name: 'Emeka (bot)', plate: 'ABJ-404-KK', partnerId: null, place: 'cbd', vehicleClass: 'keke' },
   ];
-  return bots.map(({ place, nudge = [0, 0], ...b }) => {
+  // Data saved before a new demo driver was added still gets that driver.
+  const have = new Set([...platform.drivers.values()].map((d) => d.plate));
+  return bots.filter((b) => !have.has(b.plate)).map(({ place, nudge = [0, 0], ...b }) => {
     const d = platform.addDriver({ ...b, ...DEMO_LOOKS[b.plate], verified: true, bot: true });
     d.shared = ['economy', 'comfort', 'keke'].includes(d.vehicleClass);
     const spot = PLACES.find((p) => p.id === place);

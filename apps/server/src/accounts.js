@@ -61,8 +61,24 @@ export class Accounts {
     return [...this.accounts.values()].find((a) => a.id === id) ?? null;
   }
 
-  updateRider(account, { name, email, home, work }, places) {
+  // A passenger books only once we know their name and who to call in an emergency.
+  incomplete(id) {
+    const a = this.byId(id);
+    return !!a && a.role === 'rider' && !(a.name && a.emergencyPhone);
+  }
+
+  updateRider(account, { name, email, home, work, emergencyName, emergencyPhone }, places) {
+    if (name !== undefined && !String(name).trim()) throw new AppError(400, 'missing_field', 'Enter your name');
+    let contact = null;
+    if (emergencyName !== undefined || emergencyPhone !== undefined) {
+      const who = String(emergencyName ?? '').trim().slice(0, 40);
+      if (!who) throw new AppError(400, 'missing_field', 'Enter your emergency contact’s name');
+      const number = normalisePhone(emergencyPhone);
+      if (number === account.phone) throw new AppError(400, 'bad_phone', 'Your emergency contact needs their own phone number');
+      contact = { emergencyName: who, emergencyPhone: number };
+    }
     if (name !== undefined) account.name = String(name).trim().slice(0, 40);
+    Object.assign(account, contact);
     if (email !== undefined) {
       const e = String(email).trim().slice(0, 80);
       if (e && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new AppError(400, 'bad_email', 'Check the email address');

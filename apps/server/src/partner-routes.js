@@ -4,7 +4,7 @@ import { AppError } from './domain.js';
 
 const REF = /^[\w-]{1,64}$/;
 
-export async function partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature }) {
+export async function partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -20,11 +20,32 @@ export async function partnerRoutes({ req, path, query, body, raw, platform, hub
     // New keys end every earlier sign-in.
     if (String(p.keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
     if (route === 'GET /v1/portal/overview') {
+      // Their drivers' trips and the orders they brought. No passenger details.
+      const own = (o) => o.sourcePartner === id || platform.drivers.get(o.driverId)?.partnerId === id;
+      const orders = [...platform.orders.values()].filter(own).sort((a, b) => b.createdAt - a.createdAt);
+      const ids = new Set(orders.map((o) => o.id));
+      const line = (o) => {
+        const d = platform.drivers.get(o.driverId);
+        return {
+          ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.mode, from: o.pickup.label ?? 'Pickup', to: o.dropoff.label ?? 'Drop-off',
+          fareKobo: o.fareKobo, driver: d?.partnerId === id ? d.name : 'Another company’s driver', plate: d?.partnerId === id ? d.plate : '',
+        };
+      };
+      const live = ['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
       return {
+        live: orders.filter((o) => live.includes(o.state)).map(line),
+        completed: orders.filter((o) => !live.includes(o.state)).slice(0, 50).map(line),
+        reports: [
+          ...platform.incidents.filter((i) => ids.has(i.orderId)).map((i) => ({ kind: 'SOS', ref: i.orderId.slice(0, 8).toUpperCase(), at: i.at, status: i.status })),
+          ...[...trips.disputes.values()].filter((x) => ids.has(x.orderId)).map((x) => ({ kind: x.reason, ref: x.orderId.slice(0, 8).toUpperCase(), at: x.at, status: x.status })),
+        ].sort((a, b) => b.at - a.at),
         id, name: p.name, testing: !!p.testing, suspended: !!p.suspended, supplyBps: p.supplyBps, demandBps: p.demandBps,
-        webhookUrl: p.webhookUrl ?? '', checklist: hub.checklist(id), statement: hub.statement(id),
+        webhookUrl: p.webhookUrl ?? '', lastApiCall: p.lastSeen ?? null, checklist: hub.checklist(id), statement: hub.statement(id),
         drivers: [...platform.drivers.values()].filter((d) => d.partnerId === id)
-          .map((d) => ({ ref: d.externalRef ?? '', name: d.name, plate: d.plate, verified: d.verified, online: d.online, busy: !!d.lock })),
+          .map((d) => ({
+            ref: d.externalRef ?? '', name: d.name, plate: d.plate, verified: d.verified, online: d.online, busy: !!d.lock, trips: d.completed,
+            vehicleClass: d.vehicleClass, car: [d.color, d.make, d.model].filter(Boolean).join(' '), fuel: d.fuel ?? (d.ev ? 'ev' : 'fuel'), hasVehicle: d.hasVehicle,
+          })),
         messages: hub.events.filter((e) => e.partnerId === id).slice(-30).reverse()
           .map((e) => ({ seq: e.seq, type: e.type, at: e.at, orderId: e.data.orderId, delivered: e.delivered, tries: e.tries })),
       };
@@ -66,7 +87,7 @@ export async function partnerRoutes({ req, path, query, body, raw, platform, hub
     if (known) return { driverId: known.id, ref, verified: known.verified };
     // Real drivers stay unverified until our review passes. While testing they can only serve their own company's orders.
     const d = platform.addDriver({
-      name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, rangeKm: body.rangeKm,
+      name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, fuel: body.fuel, rangeKm: body.rangeKm,
       features: body.features, deliveries: body.deliveries, licenceNo: body.licenceNo,
       make: body.make, model: body.model, color: body.color,
       partnerId: pid, verified: !!partner.testing, bot: false, rating: 4.8,

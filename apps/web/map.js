@@ -100,6 +100,8 @@ export function createMap(places, { onSelect } = {}) {
     if (phase === 'BROWSE') return frameFor([pickup, ...state.vehicles.filter((v) => !v.dim && roadKm(v, pickup) < 5)], 64);
     if (pickup && dropoff) return frameFor([pickup, dropoff]);
     if (me) return { ...frameFor([me]), z: 90 };
+    // The desk has no pickup of its own, so it frames the vehicles.
+    if (!pickup && state.vehicles.length) return frameFor(state.vehicles, 64);
     return frameFor(places);
   }
 
@@ -332,5 +334,7 @@ export function createMap(places, { onSelect } = {}) {
     root.setAttribute('aria-label', 'Live map of vehicles');
     target = focus();
   }
-  return { node, update, startPick, endPick };
+  // Lets a new filter move the camera even after someone has zoomed or dragged.
+  const refit = () => (manual = false);
+  return { node, update, startPick, endPick, refit };
 }

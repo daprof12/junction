@@ -159,3 +159,16 @@ test('documents already required: an approved driver without them cannot go onli
   const d = p.addDriver({ name: 'D', plate: 'A-1', verified: true });
   refused(() => p.setPresence(d.id, { online: true, location: WUSE }), 'blocked');
 });
+
+test('a profile photo can be added, replaced and removed, and goes with the account', () => {
+  const documents = new Documents(new Platform({ partners: {} }));
+  const png = (n) => Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, n]);
+  assert.equal(documents.avatar('rider', 'r1'), null);
+  documents.setAvatar('rider', 'r1', png(1));
+  documents.setAvatar('rider', 'r1', png(2));
+  assert.equal(documents.avatar('rider', 'r1').bytes.at(-1), 2);
+  assert.equal(documents.avatar('driver', 'r1'), null, 'kept apart by role');
+  assert.throws(() => documents.setAvatar('rider', 'r1', Buffer.from('%PDF-1.4')), { code: 'bad_file' });
+  documents.removeAll('rider', 'r1');
+  assert.equal(documents.avatar('rider', 'r1'), null);
+});

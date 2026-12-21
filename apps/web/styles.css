@@ -93,6 +93,11 @@ label.choice > span.thumb { flex: none; width: 96px; }
 .gallery img, .gallery video { display: block; width: 100%; height: 130px; object-fit: cover; border-radius: var(--r-m); background: var(--fill); }
 .gallery video { grid-column: 1 / -1; height: auto; max-height: 240px; }
 .gallery figure { margin: 0; }
+.gallery > .removable:has(video) { grid-column: 1 / -1; }
+.removable { position: relative; }
+.removable > button.x, dialog.modal .removable > button.x { position: absolute; top: 6px; right: 6px; width: 32px; min-height: 32px; height: 32px; margin: 0; padding: 0; border-radius: var(--r-pill); box-shadow: var(--lift); --btn-bg: var(--surface); --btn-hover: var(--fill); }
+.removable.round { width: max-content; margin-inline: auto; }
+.filename { margin: 0; padding: 12px 44px 12px 12px; border-radius: var(--r-m); background: var(--fill); overflow-wrap: anywhere; }
 .gallery figure.wide { grid-column: 1 / -1; }
 .steps.progress { margin-bottom: 18px; }
 .carstage .car3d, .sheet .car3d { display: block; width: 100%; max-width: 240px; height: auto; margin: 0 auto; }
@@ -169,6 +174,8 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 /* Segmented control and filter chips */
 .segment { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; background: var(--fill); border-radius: 14px; padding: 4px; margin-bottom: 4px; }
 .segment.three { grid-template-columns: 1fr 1fr 1fr; }
+.segment.modes button { display: flex; flex-direction: column; align-items: center; gap: 2px; min-height: 76px; }
+.modeart { display: block; width: 58px; height: 40px; }
 .segment button { min-height: 42px; margin: 0; padding: 8px; --btn-fg: var(--muted); font-size: 14.5px; }
 .segment button:hover { --btn-fg: var(--text); }
 .segment button[aria-pressed="true"] { --btn-bg: var(--raised); --btn-hover: var(--raised); --btn-fg: var(--text); box-shadow: var(--lift); }
@@ -245,10 +252,6 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 .compose input { min-width: 0; margin: 0; border-radius: var(--r-pill); }
 .compose button { width: auto; min-height: 50px; margin: 0; padding: 0 20px; border-radius: var(--r-pill); }
 
-/* ---------- Safety ---------- */
-.safety > .sos { margin: 16px 0 4px; }
-/* During a ride the ride's own SOS is the one to use. */
-.riding .safety > .sos { display: none; }
 
 /* ---------- Driver ---------- */
 .offer { margin: 4px 0 12px; padding: 20px; border: 0; border-radius: var(--r-l); background: var(--surface); box-shadow: var(--lift), inset 0 0 0 1px var(--line); }
@@ -394,8 +397,8 @@ main { position: relative; }
 #picked .card.sheet { animation: sheet-up .32s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes sheet-up { from { opacity: 0; transform: translateY(60px); } }
 .sheet > div:last-child > *, details[open] > :not(summary) { animation: rise .25s cubic-bezier(.2,.8,.2,1) both; }
-.slide.next > * { animation: from-right .3s cubic-bezier(.2,.8,.2,1) both; }
-.slide.back > * { animation: from-left .3s cubic-bezier(.2,.8,.2,1) both; }
+.slide.forward > * { animation: from-right .3s cubic-bezier(.2,.8,.2,1) both; }
+.slide.backward > * { animation: from-left .3s cubic-bezier(.2,.8,.2,1) both; }
 @keyframes from-right { from { opacity: 0; transform: translateX(28px); } }
 @keyframes from-left { from { opacity: 0; transform: translateX(-28px); } }
 .skeleton { display: grid; gap: 10px; padding: 16px 0; }
@@ -446,3 +449,89 @@ dialog.modal fieldset.choices { margin: 0; }
 .pagehead button { width: auto; min-height: 44px; margin: 0; }
 .itemhead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .todo button { width: auto; justify-self: start; min-height: 44px; margin-top: 8px; }
+
+/* Profile photo */
+.profilehead { display: flex; align-items: center; gap: 16px; }
+.profilehead h2 { margin: 0; }
+.profilehead p { margin: 2px 0 0; }
+button.avatar.photo { position: relative; flex: none; width: 72px; height: 72px; min-height: 72px; margin: 0; padding: 0; border-radius: 50%; --btn-bg: var(--text); --btn-fg: var(--bg); --btn-hover: var(--text); font: 700 26px var(--display); }
+.avatar.photo img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; }
+.avatar.photo .edit { position: absolute; bottom: -4px; left: 50%; translate: -50% 0; padding: 1px 8px; border-radius: var(--r-pill); background: var(--accent); color: var(--on-accent); font: 700 11px/1.5 var(--font); }
+.avatar.photo.large { width: 140px; height: 140px; margin: 4px auto 12px; font-size: 52px; }
+
+/* Settings menu */
+.menu { margin-top: 20px; }
+.menu h3 { margin: 0 0 4px; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+button.menurow { --btn-bg: transparent; --btn-hover: var(--fill); justify-content: flex-start; gap: 14px; min-height: 60px; margin: 0; padding: 10px 4px; border-bottom: 1px solid var(--line); border-radius: 0; text-align: left; }
+.menutext { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.menutext strong { font-size: 15.5px; font-weight: 600; }
+.menutext .muted { font-size: 13px; font-weight: 400; }
+button.menurow > .icon:last-child { width: 16px; height: 16px; color: var(--faint); }
+button.menurow.risk { --btn-fg: var(--danger); }
+dialog.modal .card { border: 0; padding: 0; }
+
+/* Sign-up buttons are one width, however they are nested. */
+main.wide .signup .card > button { max-width: none; }
+
+#who { flex-wrap: wrap; }
+
+/* Registration complete: the tick draws itself, the picture drives in, confetti falls. */
+dialog.finished { width: 100vw; max-width: 100vw; height: 100dvh; max-height: 100dvh; margin: 0; padding: 24px; border: 0; background: var(--bg); color: var(--text); overflow: hidden; }
+.finished-body { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; min-height: 100%; max-width: 360px; margin: 0 auto; text-align: center; }
+.finished-body > * { animation: rise .45s cubic-bezier(.2,.8,.2,1) .7s both; }
+.finished-body > .tick { width: 96px; height: 96px; fill: none; stroke: var(--text); stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; animation: pop .5s cubic-bezier(.2,1.6,.4,1) both; }
+.tick circle { fill: var(--accent); stroke: none; }
+.tick path { stroke: var(--on-accent); stroke-width: 5; stroke-dasharray: 1; animation: draw .45s ease-out .35s both; }
+.finished-body > .finished-art { width: 100%; animation: drive-in .9s cubic-bezier(.2,.8,.2,1) .8s both; }
+.finished-art svg { display: block; width: 100%; max-width: 240px; height: auto; margin: 0 auto; }
+.finished-body > button { width: 100%; animation-delay: 1.1s; }
+.confetti i { position: absolute; top: -12px; width: 8px; height: 14px; border-radius: 2px; background: var(--accent); animation: fall 2.6s ease-in both; pointer-events: none; }
+.confetti i:nth-child(3n) { background: var(--star); }
+.confetti i:nth-child(3n+1) { background: var(--text); }
+.confetti i:nth-child(1) { left: 4%; } .confetti i:nth-child(2) { left: 10%; animation-delay: .5s; } .confetti i:nth-child(3) { left: 15%; animation-delay: .2s; }
+.confetti i:nth-child(4) { left: 21%; animation-delay: .8s; } .confetti i:nth-child(5) { left: 27%; animation-delay: .1s; } .confetti i:nth-child(6) { left: 32%; animation-delay: .6s; }
+.confetti i:nth-child(7) { left: 38%; animation-delay: .3s; } .confetti i:nth-child(8) { left: 44%; animation-delay: .9s; } .confetti i:nth-child(9) { left: 49%; }
+.confetti i:nth-child(10) { left: 55%; animation-delay: .7s; } .confetti i:nth-child(11) { left: 61%; animation-delay: .25s; } .confetti i:nth-child(12) { left: 66%; animation-delay: .55s; }
+.confetti i:nth-child(13) { left: 72%; animation-delay: .15s; } .confetti i:nth-child(14) { left: 78%; animation-delay: .85s; } .confetti i:nth-child(15) { left: 83%; animation-delay: .4s; }
+.confetti i:nth-child(16) { left: 88%; animation-delay: .05s; } .confetti i:nth-child(17) { left: 93%; animation-delay: .65s; } .confetti i:nth-child(18) { left: 97%; animation-delay: .35s; }
+@keyframes pop { from { transform: scale(0); } }
+@keyframes draw { from { stroke-dashoffset: 1; } }
+@keyframes drive-in { from { opacity: 0; transform: translateX(-120%); } }
+@keyframes fall { 90% { opacity: 1; } to { transform: translateY(105dvh) rotate(540deg); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .confetti { display: none; } }
+
+/* One conversation: theirs on the left, yours on the right. */
+.bubbles { display: flex; flex-direction: column; gap: 8px; max-height: 45vh; overflow-y: auto; margin-bottom: 8px; }
+.bubble { align-self: flex-start; max-width: 85%; padding: 8px 12px; border: 1px solid var(--line); border-radius: 12px; overflow-wrap: anywhere; }
+.bubble.me { align-self: flex-end; border-color: var(--text); }
+.bubble small { display: block; color: var(--muted); }
+
+/* One car's record, opened when wanted. */
+.carrecord { border-bottom: 1px solid var(--line); }
+.carrecord summary { min-height: 44px; display: flex; align-items: center; font-weight: 600; cursor: pointer; }
+
+/* A row of small actions, and the one that is open. */
+.actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+.actions > button { width: auto; margin: 0; }
+.actionpanel { margin-bottom: 8px; }
+.notice + .notice { border-top: 1px solid var(--line); }
+
+/* Operations desk: records as a list or a grid, each opening a pop-up */
+.viewswitch { display: inline-flex; gap: 4px; margin-left: auto; }
+.viewswitch button[aria-pressed="true"] { box-shadow: inset 0 -2px 0 var(--text); }
+.group-box { margin: 0 0 24px; }
+.group-box > header { display: flex; align-items: center; gap: 12px; }
+.group-box > header h2 { margin: 0; font-size: 18px; }
+main.wide .group-box > button { width: auto; margin: 8px 0; }
+.items { display: grid; }
+body[data-view="grid"] .items { grid-template-columns: repeat(auto-fill, minmax(min(100%, 240px), 1fr)); gap: 10px; margin-top: 8px; }
+body[data-view="grid"] .items button.menurow { flex-wrap: wrap; align-content: flex-start; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-l); }
+body[data-view="grid"] .items .menutext { flex-basis: 100%; order: 1; }
+body[data-view="grid"] .items button.menurow > .icon:last-child { display: none; }
+body[data-view="grid"] .items .badge { order: 2; white-space: normal; }
+.filters { display: flex; flex-wrap: wrap; gap: 8px; }
+.filters > * { flex: 1 1 220px; }
+.part h3 { margin: 20px 0 4px; font-size: 13px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--faint); }
+body.desk dialog.modal { width: min(640px, calc(100% - 24px)); }
+body.desk dialog.modal .row { gap: 16px; }
+body.desk dialog.modal .row > span:last-child { text-align: right; overflow-wrap: anywhere; }

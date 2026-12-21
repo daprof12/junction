@@ -8,6 +8,8 @@ export const CLASSES = {
   // Delivery only. Motorbike rules differ by city and must be checked before launch.
   bike: { label: 'Motorbike', base: 15000, perKm: 7000, perMin: 800, min: 40000, maxKm: 25, modes: ['delivery'], maxKg: 25 },
   van: { label: 'Van', base: 150000, perKm: 40000, perMin: 4000, min: 350000, modes: ['delivery'], maxKg: 800 },
+  // Heavy loads and moving house. Starting prices; operations can change them.
+  truck: { label: 'Truck', base: 500000, perKm: 70000, perMin: 6000, min: 1500000, modes: ['delivery'], maxKg: 5000 },
 };
 
 // Prices operations can change while the server runs. New bookings use the current values.
@@ -39,6 +41,14 @@ export const RULES = {
   cancelFreeMs: 120_000,
   cancelFeeKobo: 30000,
 };
+
+export const FUELS = ['fuel', 'ev', 'hybrid'];
+// Older records and partner apps only say whether a car is electric.
+export function fuelOf(fuel, ev) {
+  if (fuel === undefined || fuel === '') return ev ? 'ev' : 'fuel';
+  if (!FUELS.includes(fuel)) throw new AppError(400, 'bad_fuel', 'Choose fuel, electric or hybrid');
+  return fuel;
+}
 
 export class AppError extends Error {
   constructor(status, code, message) {

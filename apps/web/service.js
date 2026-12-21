@@ -1,6 +1,7 @@
 // An insurer's or workshop's own desk: only the cars and work assigned to them.
-import { $, api, board, button, card, el, h2, naira, p, panel, render, row, stats, submitOnEnter } from '/common.js';
-import { field } from '/widgets.js';
+import { $, api, board, button, card, el, empty, h2, naira, p, panel, render, row, stats, submitOnEnter } from '/common.js';
+import { carRecordCard, downloadCsv, field, vendorForm } from '/widgets.js';
+import { inboxCard, pushOff } from '/messaging.js';
 
 let token = sessionStorage.getItem('service');
 
@@ -17,7 +18,8 @@ const post = async (path, body) => {
   await load();
 };
 
-function signOut() {
+async function signOut() {
+  await pushOff(token);
   sessionStorage.removeItem('service');
   location.reload();
 }
@@ -83,28 +85,55 @@ function job(x) {
     x.status === 'DONE' ? p('Waiting for Junction to check the work.', 'muted') : null);
 }
 
+const TABS = ['Home', 'Work', 'Vehicles', 'Money', 'Report', 'Profile'];
+let tab = TABS[0];
+
+const PAGES = {
+  Home: (d) => [
+    stats([['Cars assigned to you', d.cars.length], ['Junction owes you', naira(d.money.owedKobo)], d.kind === 'insurer' ? ['Claims', d.claims.length] : ['Jobs', d.jobs.length]]),
+    d.status === 'PENDING' ? p('Junction has not approved your account yet. Finish the steps below; cars are sent to you once approved.', 'warn') : null,
+    board(card(h2('Getting set up'), ...d.checklist.map((x) => row(x.step, x.done ? '✓ Done' : 'Not yet'))), inboxCard(token)),
+  ],
+  Work: (d) => [board(...(d.kind === 'insurer'
+    ? [panel('Cover requests and policies', d.policies.map(policy), 'No cover requests yet.'), panel('Claims', d.claims.map(claim), 'No claims.')]
+    : [panel('Jobs', d.jobs.map(job), 'No jobs yet. Work we send you appears here.')]))],
+  Vehicles: (d) => [d.vehicles.length ? card(...d.vehicles.map(carRecordCard)) : empty('No cars assigned yet.')],
+  Money: (d) => [
+    stats([['Billed', naira(d.money.billedKobo)], ['Junction fee', naira(d.money.feeKobo)], ['Paid to you', naira(d.money.paidKobo)], ['Still owed', naira(d.money.owedKobo)]]),
+    p(`Junction keeps ${d.feeBps / 100}% of each bill. No money is moved in this app; payments are recorded here.`, 'muted'),
+    board(panel('Bills', d.bills.map((b) => card(row(`${b.plate} · ${b.what}`, naira(b.payableKobo)), p(`Billed ${naira(b.amountKobo)} · fee ${naira(b.commissionKobo ?? 0)}`, 'muted'),
+      p(b.paidAt ? `Paid ${day(b.paidAt)} · ${b.ref}` : `Due ${day(b.dueAt)}${b.overdue ? ' · overdue' : ''}`, b.overdue ? 'warn' : 'muted'))), 'No bills yet.')),
+  ],
+  Report: (d) => [
+    card(h2('Performance'), ...d.report.map(([label, n]) => row(label, String(n ?? '—'))),
+      button('Download report (CSV)', () => downloadCsv('junction-report.csv', [['Measure', 'Value'], ...d.report, [], ['Plate', 'What', 'Billed', 'Fee', 'Payable', 'Paid on', 'Reference'],
+        ...d.bills.map((b) => [b.plate, b.what, b.amountKobo / 100, (b.commissionKobo ?? 0) / 100, b.payableKobo / 100, b.paidAt ? day(b.paidAt) : '', b.ref])]))),
+  ],
+  Profile: (d) => [card(h2('Your business'), ...vendorForm(d, { kind: d.kind, choices: d.serviceChoices, maxFeeBps: 0, bank: true }, (values) => button('Save changes', async () => {
+    await post('profile', values());
+    $('error').textContent = '';
+  }, 'primary')))],
+};
+
 async function load() {
   const d = await api('/v1/service/overview', { token });
-  const owed = d.bills.filter((b) => !b.paidAt).reduce((n, b) => n + b.amountKobo, 0);
-  render(JSON.stringify(d), () => [
+  // The form is only rebuilt when what it holds changes, so typing is not lost.
+  const key = tab === 'Profile' ? [tab, d.bank, d.regNo, d.licenceNo, d.contactName, d.phone, d.email, d.address, d.state, d.services] : [tab, d];
+  render(JSON.stringify(key), () => [
     el('div', { className: 'who' }, el('h2', { textContent: d.name }), el('span', { className: 'badge', textContent: d.kind === 'insurer' ? 'Insurer' : 'Workshop' })),
-    stats([['Cars assigned to you', d.cars.length], ['Junction owes you', naira(owed)],
-      d.kind === 'insurer' ? ['Claims', d.claims.length] : ['Jobs', d.jobs.length]]),
-    board(
-      ...(d.kind === 'insurer'
-        ? [panel('Cover requests and policies', d.policies.map(policy), 'No cover requests yet.'), panel('Claims', d.claims.map(claim), 'No claims.')]
-        : [panel('Jobs', d.jobs.map(job), 'No jobs yet. Work we send you appears here.')]),
-      panel('Your cars', d.cars.map((c) => card(row(`${c.plate} · ${c.model}`, c.owner),
-        c.service ? p(`Next service at ${c.service.dueKm.toLocaleString('en-NG')} km or ${day(c.service.dueAt)}${c.service.overdue ? ' · DUE' : ''}`, c.service.overdue ? 'warn' : 'muted') : null)), 'No cars assigned yet.'),
-      panel('Bills', d.bills.map((b) => card(row(`${b.plate} · ${b.what}`, naira(b.amountKobo)),
-        p(b.paidAt ? `Paid ${day(b.paidAt)} · ${b.ref}` : `Due ${day(b.dueAt)}${b.overdue ? ' · overdue' : ''}`, b.overdue ? 'warn' : 'muted'))), 'No bills yet.')),
+    el('nav', { className: 'tabs' }, ...TABS.map((name) => {
+      const b = el('button', { type: 'button', textContent: name, onclick: () => { tab = name; load(); } });
+      b.setAttribute('aria-pressed', String(name === tab));
+      return b;
+    })),
+    ...PAGES[tab](d).filter(Boolean),
     button('Sign out', signOut),
   ]);
 }
 
 async function poll() {
   // Do not redraw while someone is typing.
-  if (token && !document.activeElement?.matches('input, select')) {
+  if (token && !document.activeElement?.matches('input, select, textarea')) {
     try { await load(); } catch (e) {
       if (e.status === 401) { token = null; sessionStorage.removeItem('service'); signIn(); }
       else $('error').textContent = e.message;

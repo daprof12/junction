@@ -17,12 +17,14 @@ const FIELDS = {
   fleet: ['companies', 'vehicles', 'plans', 'applications', 'contracts', 'tickets', 'notes', 'audit', 'activity'],
   campaigns: ['all', 'progress', 'awards'],
   accounts: ['accounts', 'deleted'],
-  documents: ['items', 'media'],
+  documents: ['items', 'media', 'avatars'],
   trips: ['disputes'],
   pool: ['groups', 'avoid'],
   hub: ['events', 'seq'],
+  messaging: ['messages', 'subs', 'vapid'],
   managed: ['agreements', 'vendors', 'policies', 'claims', 'jobs', 'bills', 'reports', 'payouts', 'receipts'],
-  staff: ['members', 'suspensions'],
+  staff: ['members', 'suspensions', 'roles'],
+  integrations: ['apps', 'events', 'seq'],
   wallet: ['entries', 'settings', 'banks', 'identities', 'pins'],
 };
 // Companies managed here. Connected partners and their secrets come from configuration.

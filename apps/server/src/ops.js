@@ -1,9 +1,15 @@
 // Operations: live view, audit log, prices and partners. Changes are logged with a reason.
 import { AppError, CLASSES, RULES, minutesFor } from './domain.js';
+import { STATES, areaOfPoint, stateOfPoint } from './regions.js';
 
 const ACTIVE = ['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
 const LAGOS_MS = 3_600_000;
 const day = (t) => Math.floor((t + LAGOS_MS) / 86_400_000);
+// Dates from the desk are Nigerian calendar days.
+export const inDays = (t, from, to) => {
+  const on = new Date(t + LAGOS_MS).toISOString().slice(0, 10);
+  return (!from || on >= from) && (!to || on <= to);
+};
 
 // Allowed range of each price setting, in kobo, percent or basis points (100 = 1%).
 const LIMITS = {
@@ -65,13 +71,17 @@ export class Ops {
       return {
         id: o.id, state: o.state, mode: o.mode, shared: !!o.shared, from: o.pickup.label || 'Pickup', to: o.dropoff.label || 'Drop-off',
         fareKobo: o.fareKobo, ageMin: ago(o.createdAt), stateMin, flag: this.#flag(o, stateMin),
+        pickup: o.pickup, dropoff: o.dropoff, driverRef: d?.mapRef ?? null,
+        region: stateOfPoint(o.pickup), area: `${areaOfPoint(o.pickup)} ${areaOfPoint(o.dropoff)}`,
         driverName: d?.name ?? null, plate: d?.plate ?? null,
         driverPhone: d ? this.phoneOf('driver', d.id) : null, riderPhone: o.riderId ? this.phoneOf('rider', o.riderId) : null,
       };
     }).sort((a, b) => !!b.flag - !!a.flag || b.ageMin - a.ageMin);
     const drivers = [...this.platform.drivers.values()].filter((d) => d.online && d.location).map((d) => ({
-      ref: d.mapRef, name: d.name, plate: d.plate, lat: d.location.lat, lng: d.location.lng,
-      vehicleClass: d.vehicleClass, ev: d.ev, busy: !!d.lock,
+      ...this.platform.mapCar(d), name: d.name, plate: d.plate, busy: !!d.lock,
+      // Dispatch sees where the car is, not the rounded position a passenger gets.
+      lat: d.location.lat, lng: d.location.lng,
+      region: stateOfPoint(d.location), area: areaOfPoint(d.location),
     }));
     const today = orders.filter((o) => day(o.completedAt ?? o.createdAt) === day(now));
     const done = today.filter((o) => o.state === 'COMPLETED' && o.split && !o.test);
@@ -83,7 +93,49 @@ export class Ops {
         completedToday: done.length, noDriverToday: today.filter((o) => o.state === 'NO_DRIVER').length,
         faresTodayKobo: done.reduce((n, o) => n + o.fareKobo, 0), feesTodayKobo: done.reduce((n, o) => n + o.split.platform, 0),
       },
-      trips, drivers,
+      trips, drivers, states: STATES,
+    };
+  }
+
+  // ---- trip records: every booking, whatever became of it ----
+  trips({ state = '', area = '', status = '', type = '', from = '', to = '', q = '' } = {}) {
+    const wanted = String(q).trim().toLowerCase();
+    const near = String(area).trim().toLowerCase();
+    const all = [...this.platform.orders.values()].map((o) => {
+      const d = this.platform.drivers.get(o.driverId);
+      return {
+        id: o.id, ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.shared ? 'shared' : o.mode,
+        from: o.pickup.label || 'Pickup', to: o.dropoff.label || 'Drop-off', fareKobo: o.fareKobo,
+        driverName: d?.name ?? '', plate: d?.plate ?? '', region: stateOfPoint(o.pickup),
+        areas: [o.pickup.label, o.dropoff.label, areaOfPoint(o.pickup), areaOfPoint(o.dropoff)].join(' ').toLowerCase(),
+      };
+    });
+    const found = all.filter((t) => (!state || t.region === state) && (!near || t.areas.includes(near))
+      && (!status || t.state === status) && (!type || t.mode === type) && inDays(t.at, from, to)
+      && (!wanted || [t.ref, t.driverName, t.plate, t.from, t.to].some((v) => v.toLowerCase().includes(wanted))))
+      .sort((a, b) => b.at - a.at);
+    const done = found.filter((t) => t.state === 'COMPLETED');
+    return {
+      total: found.length, completed: done.length, faresKobo: done.reduce((n, t) => n + t.fareKobo, 0),
+      states: STATES, trips: found.slice(0, 100).map(({ areas, ...t }) => t),
+    };
+  }
+
+  trip(orderId) {
+    const o = this.platform.orders.get(orderId);
+    if (!o) throw new AppError(404, 'not_found', 'Trip not found');
+    const d = this.platform.drivers.get(o.driverId);
+    this.#log('viewed records of', 'trip', o.id, '');
+    return {
+      id: o.id, ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, completedAt: o.completedAt ?? null, state: o.state,
+      mode: o.shared ? 'shared' : o.mode, vehicleClass: o.vehicleClass, pickup: o.pickup, dropoff: o.dropoff, region: stateOfPoint(o.pickup),
+      km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo, cancelFeeKobo: o.cancelFeeKobo ?? 0, payment: o.payment,
+      split: o.split ?? null, parcel: o.parcel ? { description: o.parcel.description, weightKg: o.parcel.weightKg } : null,
+      driver: d ? { ref: d.mapRef, name: d.name, plate: d.plate, vehicleClass: d.vehicleClass, color: d.color, phone: this.phoneOf('driver', d.id),
+        // The position only means something while the trip is running.
+        ...(ACTIVE.includes(o.state) && d.location && { lat: d.location.lat, lng: d.location.lng }) } : null,
+      riderPhone: o.riderId ? this.phoneOf('rider', o.riderId) : null,
+      timeline: o.events.map((e) => ({ type: e.type, at: e.at })),
     };
   }
 
@@ -111,6 +163,7 @@ export class Ops {
   #name(entry) {
     if (entry.kind === 'driver') return this.platform.drivers.get(entry.id)?.name;
     if (entry.kind === 'company') return this.fleet.companies.get(entry.id)?.name;
+    if (entry.kind === 'company integration') return this.fleet.companies.get(entry.id)?.name;
     if (entry.kind === 'partner') return this.platform.partners[entry.id]?.name;
     if (entry.kind === 'document') {
       const doc = this.documents.items.get(entry.id);
@@ -175,6 +228,22 @@ export class Ops {
         lastApiCall: p.lastSeen ?? null,
       };
     });
+  }
+
+  // Everything changed on the partner's form, saved in one go with one reason.
+  savePartner(id, body) {
+    const steps = [() => this.setPartner(id, body), () => this.setConnection(id, body)];
+    let changed = false;
+    for (const step of steps) {
+      try {
+        step();
+        changed = true;
+      } catch (e) {
+        if (e.code !== 'no_change') throw e;
+      }
+    }
+    if (!changed) throw new AppError(400, 'no_change', 'Nothing was changed');
+    return { ok: true };
   }
 
   setPartner(id, body) {

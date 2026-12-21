@@ -306,3 +306,30 @@ Limit: proof of ownership is checked once per owner, not once per car.
 Cars can be listed while the owner waits for verification (up to 20, or 5 for a private owner). Drivers see nothing until the owner is verified. A refused owner can fix documents and send the registration again.
 
 **Dashboard:** Home (next steps and totals), Cars, Drivers (applications, contracts, offers, bonuses), Earnings, Wallet, Junction service, Support and Settings. Adding and editing cars, photos, offers, applications, payments, ending contracts and bonuses each open a step-by-step pop-up.
+
+## Connecting a company's own fleet software
+
+For fleet management software a company already uses. The owner creates the keys under **Settings → System connection**.
+
+| Call (send `Authorization: Bearer <API key>`) | What it does |
+|---|---|
+| `GET /v1/fleet-api/me` | The company and its verification status |
+| `GET /v1/fleet-api/vehicles`, `drivers`, `contracts`, `applications`, `trips` | The company's own records. No rider details, no driver phone numbers |
+| `POST /v1/fleet-api/vehicles` | Add a car (`plate`, `model`, `vehicleClass`, …) |
+| `POST /v1/fleet-api/vehicles/{id}` | Edit a car (`model`, `make`, `color`, `fuel`, `rangeKm`, `features`) |
+| `POST /v1/fleet-api/vehicles/{id}/media?view=front` | Upload a photo or video as the raw request body. `view` is `front`, `back`, `left` or `right`; leave it out for a video. Photos up to 5 MB, video 20 MB |
+| `POST /v1/fleet-api/vehicles/{id}/media/remove` | Remove one (`mediaId`) |
+| `POST /v1/fleet-api/applications/{id}` | Approve (`approve: true`, `vehicleId`) or decline (`approve: false`) a driver. The driver must already be verified, and approving records the deposit as received |
+| `POST /v1/fleet-api/payments` | Record a driver payment (`contractId`, `amountKobo`, `ref`). The same `ref` twice is recorded once |
+| `GET /v1/fleet-api/events?after=<seq>` | Messages, for systems that cannot receive webhooks |
+
+**Webhooks.** Events: `application.received`, `contract.started`, `contract.ended`, `payment.recorded`, `vehicle.added`, `vehicle.removed`, `trip.completed`, `ping`. Each is a POST of `{ seq, type, at, data }` with `x-timestamp` and `x-signature`, the HMAC-SHA256 (hex) of `timestamp.POST.path.body` using the signing secret. Failed messages are retried up to 6 times with growing gaps; the company can send them again.
+
+**Protections.** Keys are shown once and only a hash is kept. 120 calls a minute. Webhook addresses must be public HTTPS (local addresses only in the local demo). The desk can switch a connection off, and a suspended company is locked out. Before production, also block private network ranges at the network level, because a name can change its address between our check and the send.
+
+## Operations desk: records, team and roles
+
+- Every screen shows records as rows or tiles (**List** / **Grid**); each opens a pop-up with its details and actions.
+- **Users** covers passengers, drivers and companies. A record shows trips, contracts, documents, wallet, support and actions, each only if the viewer's role covers it. Opening one is written to the audit log.
+- **Team** holds people and roles. Besides the five built-in roles you can add your own from 11 permissions. Nobody can grant, or manage someone holding, a permission they do not have themselves.
+- **Trips** keeps every booking with its map, fare, driver and timeline, filtered by state, area, date, status and type. Users filter by state, area and join date; the audit log by date. The state is worked out from the nearest state capital, or read from a company's address.

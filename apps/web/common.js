@@ -156,3 +156,19 @@ export function modal(title, onClose) {
     close: () => dialog.close(),
   };
 }
+
+// ---- settings menu ----
+// One line per thing you can do, each opening its own screen.
+export function menuRow({ icon: name, label, hint = '', end = null, tone = '', onclick }) {
+  const node = el('button', { type: 'button', className: `menurow ${tone}`, onclick },
+    name ? icon(name) : null,
+    el('span', { className: 'menutext' }, el('strong', { textContent: label }), hint ? el('span', { className: 'muted', textContent: hint }) : null),
+    end);
+  node.append(icon('next'));
+  return node;
+}
+
+// A row whose screen is built fresh each time it is opened.
+export const screenRow = ({ build, onClose, ...row }) => menuRow({ ...row, onclick: () => modal(row.label, onClose).show(row.label, build()) });
+
+export const menu = (title, ...rows) => el('section', { className: 'menu' }, title ? el('h3', { textContent: title }) : null, ...rows);

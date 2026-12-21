@@ -1,17 +1,21 @@
-import { $, api, board, button, card, el, h2, naira, p, panel, render, stats, submitOnEnter, backStep } from '/common.js';
+import { $, api, button, card, el, h2, naira, p, render, row, stats, submitOnEnter, backStep } from '/common.js';
 import { field, mapsLink, signUpRows, ticketCard } from '/widgets.js';
-import { auditScreen, liveScreen, partnersScreen, pricingScreen } from '/ops.js';
+import { auditScreen, integrationsScreen, liveScreen, partnersScreen, pricingScreen, tripsScreen } from '/ops.js';
 import { fleetScreen } from '/ops-fleet.js';
-import { staffScreen, usersScreen, walletScreen } from '/ops-team.js';
+import { vendorsScreen } from '/ops-vendors.js';
+import { teamScreen, usersScreen, walletScreen } from '/ops-team.js';
+import { badge, fileView, input, popup, section, viewSwitch, when, words, matchForm } from '/ops-ui.js';
+import { messagesScreen } from '/ops-messages.js';
+import { inboxCard, pushOff, pushSwitch } from '/messaging.js';
 
 let token = sessionStorage.getItem('admin');
 let tab = 'Queue';
 let live = null;
 // Each tab with the permissions that open it. The server enforces the same rules.
-const TABS = [['Queue'], ['Live', 'safety', 'fleet'], ['Users', 'users'], ['Fleet', 'fleet_view'], ['Wallets', 'money'], ['Pricing', 'pricing'], ['Partners', 'partners'], ['Staff', 'staff'], ['Audit log', 'audit']];
+const TABS = [['Queue'], ['Messages', 'messages'], ['Live', 'safety', 'fleet'], ['Trips', 'safety'], ['Users', 'users'], ['Fleet', 'fleet_view'], ['Insurers', 'fleet_view'], ['Workshops', 'fleet_view'], ['Wallets', 'money'], ['Pricing', 'pricing'], ['Integrations', 'partners'], ['Team', 'staff'], ['Audit log', 'audit']];
 let me = { name: '', areas: [] };
 const may = (area) => me.areas.includes(area);
-const post = (path, body) => api(path, { method: 'POST', token, body }).then(load);
+document.body.classList.add('desk');
 
 // The tab bar and each tab's content live outside render(), which only fills the queue.
 function tabs() {
@@ -22,7 +26,7 @@ function tabs() {
     if (name === 'Queue' && tab !== name) backStep(b);
     return b;
   }));
-  $('who').replaceChildren(el('span', { className: 'muted', textContent: `Signed in as ${me.name}` }), button('Sign out', () => { forget(); signIn(); }, 'compact'));
+  $('who').replaceChildren(el('span', { className: 'muted', textContent: `Signed in as ${me.name}` }), viewSwitch(), pushSwitch(token), button('Sign out', async () => { await pushOff(token); forget(); signIn(); }, 'compact'));
   $('who').hidden = false;
   nav.hidden = false;
 }
@@ -41,9 +45,13 @@ async function open(name) {
     $('screen').append(live.node);
     return live.update();
   }
+  const again = () => open(name);
   const build = {
-    Users: () => usersScreen(token, may('suspend')), Wallets: () => walletScreen(token), Staff: () => staffScreen(token, me.name), Fleet: () => fleetScreen(token, () => open(name)),
-    Pricing: () => pricingScreen(token, () => open(name)), Partners: () => partnersScreen(token, () => open(name)), 'Audit log': () => auditScreen(token, () => open(name)),
+    Trips: () => tripsScreen(token), Users: () => usersScreen(token, may), Wallets: () => walletScreen(token), Team: () => teamScreen(token, me), Fleet: () => fleetScreen(token, again), Messages: () => messagesScreen(token, me, again, may),
+    Insurers: () => vendorsScreen(token, 'insurer', again, may), Workshops: () => vendorsScreen(token, 'workshop', again, may),
+    Pricing: () => pricingScreen(token, again),
+    Integrations: async () => el('div', {}, await integrationsScreen(token, again), await partnersScreen(token, again)),
+    'Audit log': () => auditScreen(token),
   }[name];
   const node = await build();
   if (tab === name) $('screen').replaceChildren(node);
@@ -52,6 +60,7 @@ async function open(name) {
 function forget() {
   token = null;
   sessionStorage.removeItem('admin');
+  document.querySelector('dialog.modal')?.remove();
 }
 
 function signIn() {
@@ -78,69 +87,99 @@ function signIn() {
   });
 }
 
-function reviewCard(kind, id, title, lines, extra = []) {
-  const reason = el('input', { maxLength: 200, placeholder: 'Reason if rejecting' });
-  reason.setAttribute('aria-label', `Reason for rejecting ${title}`);
-  const decide = (approve) => post('/v1/admin/review', { kind, id, approve, reason: reason.value });
-  return card(h2(title), ...lines.map((line) => p(line, 'muted')), ...extra,
-    button('Approve', () => decide(true), 'primary'), reason, button('Reject', () => decide(false), 'danger'));
-}
+// Sends a decision, closes the pop-up and refreshes the queue.
+const decide = (sheet, text, path, body, className = '') => sheet.act(text, async () => {
+  await api(path, { method: 'POST', token, body: typeof body === 'function' ? body() : body });
+  sheet.close();
+  await load();
+}, className);
 
-// Files need the admin token, so they are fetched and then shown from memory.
-async function view(doc, box) {
-  const res = await fetch(`/v1/documents/${doc.id}`, { headers: { authorization: `Bearer ${token}` } });
-  if (!res.ok) throw new Error('Could not open the file');
-  const url = URL.createObjectURL(await res.blob());
-  box.replaceChildren(doc.mime === 'application/pdf'
-    ? el('a', { className: 'button', textContent: 'Download PDF', href: url, download: `${doc.type}.pdf` })
-    : doc.mime.startsWith('video/') ? el('video', { src: url, controls: true, playsInline: true, className: 'docview' })
-    : el('img', { src: url, alt: `${doc.label} of ${doc.owner}`, className: 'docview' }));
-}
+const reviewRow = (kind, id, title, hint, lines, extra = () => []) => ({
+  icon: kind === 'company' ? 'car' : 'Account', label: title, hint, end: badge('Waiting', 'pending'),
+  onclick: () => popup(title, (sheet) => {
+    const reason = input(`Reason for rejecting ${title}`, { maxLength: 200, placeholder: 'Reason if rejecting' });
+    return [...lines.map((line) => p(line, 'muted')), ...extra(),
+      decide(sheet, 'Approve', '/v1/admin/review', { kind, id, approve: true }, 'primary'), reason,
+      decide(sheet, 'Reject', '/v1/admin/review', () => ({ kind, id, approve: false, reason: reason.value }), 'danger')];
+  }),
+});
 
-function documentCard(doc) {
-  const box = el('div');
-  const reason = el('input', { maxLength: 200, placeholder: 'Reason if rejecting' });
-  reason.setAttribute('aria-label', `Reason for rejecting ${doc.label} of ${doc.owner}`);
-  const decide = (approve) => post(`/v1/admin/documents/${doc.id}`, { approve, reason: reason.value });
-  return card(h2(`${doc.label} · ${doc.owner}`),
-    p(`${doc.ownerRole} · ${doc.expiresAt ? `expires ${new Date(doc.expiresAt).toLocaleDateString('en-NG')}` : 'no expiry'}`, 'muted'),
-    button('Open file', () => view(doc, box)), box,
-    button('Approve document', () => decide(true), 'primary'), reason, button('Reject document', () => decide(false), 'danger'));
-}
+const documentRow = (doc) => ({
+  icon: 'doc', label: `${doc.label} · ${doc.owner}`, hint: `${doc.ownerRole} · ${doc.expiresAt ? `expires ${new Date(doc.expiresAt).toLocaleDateString('en-NG')}` : 'no expiry'}`,
+  end: badge('To review', 'pending'),
+  onclick: () => popup(`${doc.label} · ${doc.owner}`, (sheet) => {
+    const box = el('div');
+    const reason = input(`Reason for rejecting ${doc.label} of ${doc.owner}`, { maxLength: 200, placeholder: 'Reason if rejecting' });
+    return [button('Open file', () => fileView(token, doc, box)), box,
+      decide(sheet, 'Approve document', `/v1/admin/documents/${doc.id}`, { approve: true }, 'primary'), reason,
+      decide(sheet, 'Reject document', `/v1/admin/documents/${doc.id}`, () => ({ approve: false, reason: reason.value }), 'danger')];
+  }),
+});
 
-function identityCard(x) {
-  const box = el('div');
-  const reason = el('input', { maxLength: 120, placeholder: 'Reason if rejecting' });
-  reason.setAttribute('aria-label', `Reason for rejecting the identity of ${x.name}`);
-  const decide = (approve) => post(`/v1/admin/identity/${x.kind}/${x.id}`, { approve, reason: reason.value });
-  return card(h2(x.name), p(`${x.kind} · account name “${x.account}” · NIN ends ${x.last4}`, 'muted'),
-    p('Approve only if this name and number are on the NIN slip.', 'muted'),
-    x.document ? button('Open NIN slip', () => view({ ...x.document, owner: x.name }, box)) : p('No NIN slip on file.', 'warn'), box,
-    x.document ? button('Name matches the slip', () => decide(true), 'primary') : null, reason, button('Reject name', () => decide(false), 'danger'));
-}
+const identityRow = (x) => ({
+  icon: 'Account', label: x.name, hint: `${x.kind} · NIN ends ${x.last4}`, end: badge('Confirm name', 'pending'),
+  onclick: () => popup(x.name, (sheet) => {
+    const box = el('div');
+    const reason = input(`Reason for rejecting the identity of ${x.name}`, { maxLength: 120, placeholder: 'Reason if rejecting' });
+    const path = `/v1/admin/identity/${x.kind}/${x.id}`;
+    return [p(`${x.kind} · account name “${x.account}” · NIN ends ${x.last4}`, 'muted'), p('Approve only if this name and number are on the NIN slip.', 'muted'),
+      x.document ? button('Open NIN slip', () => fileView(token, x.document, box)) : p('No NIN slip on file.', 'warn'), box,
+      x.document ? decide(sheet, 'Name matches the slip', path, { approve: true }, 'primary') : null, reason,
+      decide(sheet, 'Reject name', path, () => ({ approve: false, reason: reason.value }), 'danger')];
+  }),
+});
 
-function alertCard(i) {
-  return card(
-    p(`${i.driverName ?? 'Rider'} · raised by ${i.raisedBy} · ${new Date(i.at).toLocaleString('en-NG')} · ${i.reason ? `${i.reason} · ` : ''}${i.status.toLowerCase()}`, 'warn'),
-    i.location ? mapsLink(i.location, 'Open location') : p('No location shared.', 'muted'),
-    i.status === 'OPEN' ? button('Acknowledge', () => post(`/v1/admin/incidents/${i.id}`, { status: 'ACKNOWLEDGED' }), 'primary') : null,
-    button('Resolve', () => post(`/v1/admin/incidents/${i.id}`, { status: 'RESOLVED' })));
-}
+const alertRow = (i) => {
+  const title = `SOS · ${i.driverName ?? 'Passenger'}`;
+  const path = `/v1/admin/incidents/${i.id}`;
+  return {
+    icon: 'inApp', label: title, hint: `raised by ${i.raisedBy} · ${when(i.at)}`, tone: 'risk', end: badge(words(i.status), i.status === 'OPEN' ? 'bad' : ''),
+    onclick: () => popup(title, (sheet) => [p(`Raised by ${i.raisedBy} · ${when(i.at)}${i.reason ? ` · ${i.reason}` : ''}`, 'warn'),
+      i.location ? mapsLink(i.location, 'Open location') : p('No location shared.', 'muted'),
+      i.passenger ? row('Passenger', `${i.passenger.name || 'No name'} · ${i.passenger.phone}`) : null,
+      i.passenger?.emergencyPhone ? row('Emergency contact', `${i.passenger.emergencyName} · ${i.passenger.emergencyPhone}`) : null,
+      i.status === 'OPEN' ? decide(sheet, 'Acknowledge', path, { status: 'ACKNOWLEDGED' }, 'primary') : null,
+      decide(sheet, 'Resolve', path, { status: 'RESOLVED' })]),
+  };
+};
 
-function disputeCard(x) {
-  const note = el('input', { maxLength: 500, placeholder: 'Decision shown to the person who reported' });
-  note.setAttribute('aria-label', 'Decision note');
-  const decide = (outcome) => post(`/v1/admin/disputes/${x.id}`, { outcome, note: note.value });
-  return card(h2(`${x.reason.replaceAll('_', ' ')} · from the ${x.raisedBy}`), p(x.details),
-    p(`${x.trip.from} → ${x.trip.to} · ₦${x.trip.fareKobo / 100} · ${x.trip.payment} · driver ${x.trip.driverName ?? 'none'}`, 'muted'),
-    p(x.trip.timeline.map((e) => `${new Date(e.at).toLocaleTimeString('en-NG')} ${e.type.toLowerCase().replaceAll('_', ' ')}`).join(' · '), 'muted'),
-    note, button('Uphold', () => decide('UPHELD'), 'primary'), button('Reject', () => decide('REJECTED')));
-}
+const disputeRow = (x) => {
+  const title = `${x.reason.replaceAll('_', ' ')} · from the ${x.raisedBy}`;
+  const path = `/v1/admin/disputes/${x.id}`;
+  return {
+    icon: 'chat', label: title, hint: `${x.trip.from} → ${x.trip.to}`, end: badge('Open', 'pending'),
+    onclick: () => popup('Trip report', (sheet) => {
+      const note = input('Decision note', { maxLength: 500, placeholder: 'Decision shown to the person who reported' });
+      return [h2(title), p(x.details), row('Trip', `${x.trip.from} → ${x.trip.to}`), row('Fare', `${naira(x.trip.fareKobo)} · ${x.trip.payment}`), row('Driver', x.trip.driverName ?? 'none'),
+        p(x.trip.timeline.map((e) => `${new Date(e.at).toLocaleTimeString('en-NG')} ${words(e.type)}`).join(' · '), 'muted'), note,
+        decide(sheet, 'Uphold', path, () => ({ outcome: 'UPHELD', note: note.value }), 'primary'),
+        decide(sheet, 'Reject', path, () => ({ outcome: 'REJECTED', note: note.value }))];
+    }),
+  };
+};
+
+const carRow = (x, cars) => ({
+  icon: 'car', label: x.name, hint: [`wants ${x.wants}`, x.address, x.verified ? '' : 'not verified yet'].filter(Boolean).join(' · '),
+  end: badge(x.offered ? 'Offer sent' : 'Needs a car', x.offered ? '' : 'pending'),
+  onclick: () => popup(x.name, (sheet) => [p(x.yearsDriving === null ? 'Signed up without a car' : `${x.yearsDriving} years driving`, 'muted'),
+    ...matchForm(sheet, x, cars, async (body) => {
+      await api(`/v1/admin/matching/${x.id}`, { method: 'POST', token, body });
+      sheet.close();
+      await load();
+    })]),
+});
+
+const ticketRow = (t) => ({
+  icon: 'inApp', label: t.subject, hint: `${t.role} · ${when(t.at)}`, end: badge(words(t.status), t.status === 'OPEN' ? 'pending' : 'approved'),
+  onclick: () => popup('Support request', (sheet) => ticketCard(t, () => token, async () => { sheet.close(); await load(); }, true)),
+});
 
 async function load() {
-  const [d, { counts: c }, identities] = await Promise.all([api('/v1/admin/overview', { token }), api('/v1/admin/live', { token }), may('verify') ? api('/v1/admin/identity', { token }) : []]);
+  const [d, { counts: c }, identities, matching] = await Promise.all([api('/v1/admin/overview', { token }), api('/v1/admin/live', { token }), may('verify') ? api('/v1/admin/identity', { token }) : [], may('fleet') ? api('/v1/admin/matching', { token }) : null]);
   const alerts = d.incidents.filter((i) => i.status !== 'RESOLVED');
-  render(JSON.stringify([d, c, identities]), () => [
+  const usage = { managed: 'Wants Junction to manage everything', recruit: 'Wants Junction to find drivers' };
+  const kindOf = (x) => (x.type === 'private_owner' ? 'Private car owner' : `${x.type} · CAC ${x.regNo}`);
+  render(JSON.stringify([d, c, identities, matching]), () => [
     el('h2', { className: 'group', textContent: 'Right now' }),
     stats([
       ['Active SOS', alerts.length, alerts.length > 0], ['Drivers online', c.online], ['Free drivers', c.free],
@@ -148,21 +187,25 @@ async function load() {
       ['Fares today', naira(c.faresTodayKobo)], ['Fees today', naira(c.feesTodayKobo)],
     ]),
     el('h2', { className: 'group', textContent: 'Waiting for you' }),
-    board(
-      may('safety') && panel('SOS alerts', alerts.map(alertCard), 'No alerts. An SOS from a rider or driver appears here first.'),
-      may('verify') && panel('Documents to review', d.documents.map(documentCard), 'Nothing to review. Licences, papers and photos arrive here.'),
-      may('verify') && panel('Companies to verify', d.companies.map((x) => reviewCard('company', x.id, x.name, [x.type === 'private_owner' ? 'Private car owner' : `${x.type} · CAC ${x.regNo}`, [x.contactName, x.phone, x.area].filter(Boolean).join(' · '),
-        { managed: 'Wants Junction to manage everything', recruit: 'Wants Junction to find drivers' }[x.usage] ?? 'Will manage cars and drivers themselves', ...x.cars.map((car) => `Car: ${car}`)])), 'No company is waiting.'),
-      may('verify') && panel('Drivers to verify', d.drivers.map((x) => reviewCard('driver', x.id, x.name, [`Licence ${x.licenceNo || 'missing'} · NIN ends ${x.ninLast4 || '—'}`, x.plate ? `Vehicle ${x.plate}` : 'No vehicle yet', ...x.offers.map((o) => `Applied for ${o}`)], signUpRows(x.signUp))), 'No driver is waiting.'),
-      may('verify') && panel('Identity for withdrawals', identities.map(identityCard), 'No one is waiting to confirm a name.'),
-      may('safety') && panel('Trip reports', d.disputes.map(disputeCard), 'No open reports about fares or behaviour.'),
-      may('safety') && panel('Support requests', d.tickets.map((t) => ticketCard(t, () => token, load, true)), 'No support requests.')),
+    ...[
+      may('safety') && section('SOS alerts', alerts.map(alertRow), 'No alerts. An SOS from a passenger or driver appears here first.'),
+      may('verify') && section('Documents to review', d.documents.map(documentRow), 'Nothing to review. Licences, papers and photos arrive here.'),
+      may('verify') && section('Companies to verify', d.companies.map((x) => reviewRow('company', x.id, x.name, kindOf(x),
+        [kindOf(x), [x.contactName, x.phone, x.area].filter(Boolean).join(' · '), usage[x.usage] ?? 'Will manage cars and drivers themselves', ...x.cars.map((car) => `Car: ${car}`)])), 'No company is waiting.'),
+      may('verify') && section('Drivers to verify', d.drivers.map((x) => reviewRow('driver', x.id, x.name, x.plate ? `Vehicle ${x.plate}` : 'No vehicle yet',
+        [`Licence ${x.licenceNo || 'missing'} · NIN ends ${x.ninLast4 || '—'}`, x.plate ? `Vehicle ${x.plate}` : 'No vehicle yet', ...x.offers.map((o) => `Applied for ${o}`)], () => signUpRows(x.signUp))), 'No driver is waiting.'),
+      matching && section('Drivers without a car', matching.drivers.map((x) => carRow(x, matching.cars)), 'Every driver has a car.'),
+      may('verify') && section('Identity for withdrawals', identities.map(identityRow), 'No one is waiting to confirm a name.'),
+      may('safety') && section('Trip reports', d.disputes.map(disputeRow), 'No open reports about fares or behaviour.'),
+      may('safety') && section('Support requests', d.tickets.map(ticketRow), 'No support requests.'),
+      inboxCard(token),
+    ].filter(Boolean),
   ]);
 }
 
 async function poll() {
-  const typing = tab === 'Queue' && document.activeElement?.matches('input');
-  if (token && !typing) {
+  // A pop-up holds what is being typed, so nothing is redrawn under it.
+  if (token && !document.querySelector('dialog.modal')) {
     try {
       if (tab === 'Queue') await load();
       else if (live) await live.update();

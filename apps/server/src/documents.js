@@ -20,7 +20,10 @@ export const TYPES = {
     vehicle_papers: { label: 'Vehicle papers', required: 'vehicle' },
     insurance: { label: 'Insurance', expires: true, required: 'vehicle' },
     roadworthiness: { label: 'Roadworthiness', expires: true },
-    vehicle_photo: { label: 'Photo of your car (riders see it)', photo: true },
+    vehicle_photo: { label: 'Car photo: front (riders see it)', photo: true },
+    vehicle_back: { label: 'Car photo: back', photo: true },
+    vehicle_left: { label: 'Car photo: left side', photo: true },
+    vehicle_right: { label: 'Car photo: right side', photo: true },
     vehicle_video: { label: 'Short video of your car', video: true },
   },
   company: {
@@ -90,6 +93,7 @@ export class Documents {
     this.files = files;
     this.items = new Map();
     this.media = new Map(); // package photos and videos
+    this.avatars = new Map(); // "role:id" -> profile photo, seen only by its owner
     this.recent = new Map(); // ownerId -> upload times
     platform.blocker = (driver) => this.expiredFor('driver', driver.id);
   }
@@ -185,7 +189,37 @@ export class Documents {
     this.items.delete(doc.id);
   }
 
+  // A new photo replaces the old one. It is a personal picture, not proof of who someone is.
+  setAvatar(role, id, bytes) {
+    const mime = sniff(bytes);
+    if (mime === 'application/pdf') throw new AppError(400, 'bad_file', 'Upload a JPEG or PNG photo');
+    if (bytes.length > MAX_BYTES) throw new AppError(413, 'too_large', 'The photo must be 5 MB or smaller');
+    const key = `${role}:${id}`;
+    const now = this.platform.now();
+    const times = (this.recent.get(`avatar:${key}`) ?? []).filter((t) => now - t < 3_600_000);
+    if (times.length >= 20) throw new AppError(429, 'too_many', 'Too many uploads. Try again in an hour.');
+    this.recent.set(`avatar:${key}`, [...times, now]);
+    const item = { id: randomUUID(), mime };
+    this.files.put(item.id, bytes);
+    this.removeAvatar(role, id);
+    this.avatars.set(key, item);
+  }
+
+  avatar(role, id) {
+    const item = this.avatars.get(`${role}:${id}`);
+    return item ? { mime: item.mime, bytes: this.files.get(item.id) } : null;
+  }
+
+  removeAvatar(role, id) {
+    const key = `${role}:${id}`;
+    const item = this.avatars.get(key);
+    if (!item) return;
+    this.files.remove(item.id);
+    this.avatars.delete(key);
+  }
+
   removeAll(ownerRole, ownerId) {
+    this.removeAvatar(ownerRole, ownerId);
     for (const doc of this.#of(ownerRole, ownerId)) this.#delete(doc);
   }
 
@@ -197,7 +231,7 @@ export class Documents {
   // A changed vehicle needs its papers again.
   removeVehicleDocs(driverId) {
     for (const doc of this.#of('driver', driverId)) {
-      if (TYPES.driver[doc.type].required === 'vehicle' || ['roadworthiness', 'vehicle_photo', 'vehicle_video'].includes(doc.type)) this.#delete(doc);
+      if (TYPES.driver[doc.type].required === 'vehicle' || ['roadworthiness', 'vehicle_photo', 'vehicle_back', 'vehicle_left', 'vehicle_right', 'vehicle_video'].includes(doc.type)) this.#delete(doc);
     }
   }
 

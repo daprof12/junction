@@ -1,8 +1,10 @@
 // Registration for car owners and companies, one short step at a time: who you are, how you want
 // to use Junction, your details, your cars, then a last check.
 import { api, backStep, button, card, el, h2, modal, p, row } from '/common.js';
-import { CLASS_NAMES, carPicture, colourPicker, makePicker } from '/car.js';
-import { choices, field, needChecks } from '/widgets.js';
+import { CLASS_NAMES, FUEL_NAMES, carPicture, colourPicker, makePicker } from '/car.js';
+import { registrationComplete } from '/complete.js';
+import { car3dPicture } from '/car3d.js';
+import { carShots, choices, field, needChecks } from '/widgets.js';
 
 export const TYPES = [
   ['private_owner', 'I own one or a few cars', 'Up to 5 cars. No business papers needed.'],
@@ -46,18 +48,36 @@ export function carForm(start = {}) {
   type.value = start.vehicleClass ?? 'economy';
   const range = el('input', { type: 'number', min: 0, inputMode: 'numeric', value: start.rangeKm || '', placeholder: 'Leave empty if not electric' });
   const extras = needChecks(start.features ?? [], ['ev']);
+  const fuel = choices(Object.entries(FUEL_NAMES));
+  fuel.value = start.fuel ?? 'fuel';
+  const electric = el('div', {}, ...field('range', 'Electric range in km', range));
+  fuel.onchange = () => (electric.hidden = fuel.value !== 'ev');
+  fuel.onchange();
+  const shots = carShots();
   return {
+    files: shots.files,
     nodes: [...field('plate', 'Plate number', plate), ...field('make', 'Brand', make), ...field('model', 'Model', model), ...field('year', 'Year (optional)', year),
-      ...field('colour', 'Colour', colour), ...field('vclass', 'Type', type),
-      el('details', {}, el('summary', { textContent: 'Electric range and extras' }), ...field('range', 'Electric range in km', range), ...extras.nodes)],
+      ...field('colour', 'Colour', colour), ...field('vclass', 'Type', type), ...field('fuel', 'Runs on', fuel), electric,
+      el('details', {}, el('summary', { textContent: 'Extras' }), ...extras.nodes), ...shots.nodes],
     read() {
       need(plate.value.trim() && make.value && model.value.trim() && colour.value, 'Give the plate, brand, model and colour');
+      need(shots.complete(), 'Add a photo of each side of the car: front, back, left and right');
       return {
         plate: plate.value.trim().toUpperCase(), make: make.value, model: model.value.trim(), year: year.value ? Number(year.value) : undefined, color: colour.value,
-        vehicleClass: type.value, ev: !!range.value, rangeKm: Number(range.value), features: extras.values(),
+        vehicleClass: type.value, fuel: fuel.value, rangeKm: fuel.value === 'ev' ? Number(range.value) : 0, features: extras.values(),
       };
     },
   };
+}
+
+// Sends a car's photos and video, and returns what could not be sent.
+export async function sendShots(token, vehicleId, files) {
+  const failed = [];
+  for (const [view, file] of files) {
+    const res = await fetch(`/v1/company/vehicles/${vehicleId}/media?view=${view}`, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: file });
+    if (!res.ok) failed.push(`${view}: ${(await res.json()).error.message}`);
+  }
+  return failed;
 }
 
 export const carTitle = (v) => [v.color, v.make === 'Other' ? '' : v.make, v.model, v.year].filter(Boolean).join(' ');
@@ -97,7 +117,7 @@ export function signUpCompany(token) {
     const draw = () => box.replaceChildren(h2('Your cars'),
       p(own() ? 'Add each car you want to put to work, up to 5.' : 'Add at least one now. You can add the rest from your dashboard.', 'muted'),
       ...chosen.cars.map((car, i) => el('div', { className: 'carline' }, carPicture(car.vehicleClass, car.color),
-        el('span', { className: 'cartext' }, el('strong', { textContent: carTitle(car) }), el('span', { className: 'muted', textContent: `${car.plate} · ${CLASS_NAMES[car.vehicleClass]}` })),
+        el('span', { className: 'cartext' }, el('strong', { textContent: carTitle(car) }), el('span', { className: 'muted', textContent: `${car.plate} · ${CLASS_NAMES[car.vehicleClass]} · ${FUEL_NAMES[car.fuel].split(' ')[0]}` })),
         button('Remove', () => {
           chosen.cars.splice(i, 1);
           draw();
@@ -109,7 +129,7 @@ export function signUpCompany(token) {
           pop.show('Add a car', ...form.nodes, pop.act('Save car', () => {
             const car = form.read();
             need(!chosen.cars.some((c) => c.plate === car.plate), 'You have already added that plate');
-            chosen.cars.push(car);
+            chosen.cars.push({ ...car, files: form.files() });
             pop.close();
           }, 'primary'));
         }, chosen.cars.length ? '' : 'primary'));
@@ -156,15 +176,28 @@ export function signUpCompany(token) {
     }
     const res = await api('/v1/auth/register-company', {
       method: 'POST', token,
-      body: { name: name.value, type: chosen.type, regNo: regNo.value, contactName: contact.value, usage: chosen.usage, arrangement: chosen.arrangement, area: area.value, email: email.value, cars: chosen.cars },
+      body: { name: name.value, type: chosen.type, regNo: regNo.value, contactName: contact.value, usage: chosen.usage, arrangement: chosen.arrangement, area: area.value, email: email.value, cars: chosen.cars.map(({ files, ...car }) => car) },
     });
     localStorage.setItem('company', res.token);
-    location.reload();
+    // Files need the new account, so they follow registration.
+    const mine = await api('/v1/company/dashboard', { token: res.token });
+    const failed = [];
+    for (const car of chosen.cars) {
+      const made = mine.vehicles.find((v) => v.plate === car.plate);
+      failed.push(...await sendShots(res.token, made.id, car.files));
+    }
+    if (failed.length) sessionStorage.setItem('signupNote', `You are registered, but some car files were not sent. ${failed[0]} Add them under Cars once verified.`);
+    registrationComplete({
+      text: 'Your details and cars are with our team. You can look around your dashboard while we check them.',
+      action: 'Go to my dashboard',
+      art: car3dPicture(chosen.cars[0]),
+      onGo: () => location.reload(),
+    });
   }, 'primary');
   const back = backStep(Object.assign(button('Back', () => (step ? go(step - 1) : location.reload())), { hidden: true }));
 
   function go(to) {
-    const way = to < step ? 'back' : 'next';
+    const way = to < step ? 'backward' : 'forward'; // not 'back': that class is the corner arrow
     step = to;
     [...bar.children].forEach((li, i) => (li.className = i < step ? 'past' : i === step ? 'now' : ''));
     bar.setAttribute('aria-label', `Step ${step + 1} of ${LABELS.length}`);

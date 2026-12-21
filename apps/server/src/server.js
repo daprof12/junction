@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { AppError } from './domain.js';
+import { AppError, defaultTariff } from './domain.js';
 import { Platform } from './platform.js';
 import { Fleet } from './fleet.js';
 import { Campaigns } from './campaigns.js';
@@ -17,7 +17,7 @@ import { profileRoutes, staffMay } from './profile-routes.js';
 import { createStore } from './store.js';
 import { signUpSteps } from './signup.js';
 import { brandOf } from './brands.js';
-import { areaFor, areasOf, OWNER, Staff } from './staff.js';
+import { areaFor, OWNER, Staff } from './staff.js';
 import { createUsers } from './users.js';
 import { Wallet } from './wallet.js';
 import { paystackWebhook, walletRoutes } from './wallet-routes.js';
@@ -29,6 +29,12 @@ import { Managed } from './managed.js';
 import { managedRoutes } from './managed-routes.js';
 import { describe, search } from './geo.js';
 import { PartnerHub, sign } from './partners.js';
+import { Integrations } from './integrations.js';
+import { createMatching } from './matching.js';
+import { createMessaging } from './messaging.js';
+import { inboxRoutes } from './inbox-routes.js';
+import { createVendorDesk } from './vendors.js';
+import { apiCompany, integrationRoutes } from './integration-routes.js';
 import { partnerRoutes } from './partner-routes.js';
 import { accountRoutes } from './account-routes.js';
 import { fleetRoutes } from './fleet-routes.js';
@@ -38,6 +44,8 @@ import { PLACES, demoPartners, runBots, seedBots, seedCompany, seedRentPlan, DEM
 const WEB = new URL('../../web/', import.meta.url);
 const STATIC = {
   '/signup.js': ['signup.js', 'text/javascript'],
+  '/ops-ui.js': ['ops-ui.js', 'text/javascript'],
+  '/connect.js': ['connect.js', 'text/javascript'],
   '/car3d.js': ['car3d.js', 'text/javascript'],
   '/ops-team.js': ['ops-team.js', 'text/javascript'],
   '/wallet.js': ['wallet.js', 'text/javascript'],
@@ -58,6 +66,11 @@ const STATIC = {
   '/shared.js': ['shared.js', 'text/javascript'],
   '/ops.js': ['ops.js', 'text/javascript'],
   '/ops-fleet.js': ['ops-fleet.js', 'text/javascript'],
+  '/ops-vendors.js': ['ops-vendors.js', 'text/javascript'],
+  '/ops-messages.js': ['ops-messages.js', 'text/javascript'],
+  '/messaging.js': ['messaging.js', 'text/javascript'],
+  '/complete.js': ['complete.js', 'text/javascript'],
+  '/sw.js': ['sw.js', 'text/javascript'],
   '/service': ['service.html', 'text/html'], '/service.js': ['service.js', 'text/javascript'],
   '/address.js': ['address.js', 'text/javascript'],
   '/partner': ['partner.html', 'text/html'], '/partner.js': ['partner.js', 'text/javascript'],
@@ -111,10 +124,14 @@ export function createApp({
   accounts = new Accounts(() => platform.now()), trips = new Trips(platform, fleet, campaigns), save = () => {},
   documents = new Documents(platform), requireDocuments = true,
   sessionSecret = randomBytes(32), demoLogin = true, pool = createPool(platform, accounts, documents),
-  hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed), paystack = null, publicUrl = '',
+  hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed), paystack = null, publicUrl = '', messaging,
+  integrations = new Integrations(platform, fleet),
 }) {
-  staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? null;
-  const users = createUsers({ platform, accounts, staff, documents });
+  staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? fleet.companies.get(id)?.phone ?? null;
+  const matching = createMatching({ platform, fleet });
+  messaging ??= createMessaging({ platform, fleet, accounts, staff, managed });
+  const vendorDesk = createVendorDesk(managed, fleet, platform);
+  const users = createUsers({ platform, accounts, staff, documents, fleet, trips, wallet });
   const unblocked = platform.blocker;
   platform.blocker = (d) => {
     const s = staff.suspension('driver', d.id);
@@ -162,6 +179,11 @@ export function createApp({
     return tokenFor('admin', member === OWNER ? OWNER.id : `${member.id}~${member.version}`);
   };
 
+  function companyMay(req, id) {
+    const s = req.method === 'POST' && !req.url.startsWith('/v1/tickets') && staff.suspension('company', id);
+    if (s) throw new AppError(403, 'suspended', `Your company is suspended: ${s.reason}. Contact support.`);
+  }
+
   function session(req, ...roles) {
     const [role, id, expires, tag] = (req.headers.authorization || '').replace(/^Bearer /, '').split('.');
     if (!tag || !safeEqual(tag, mac(`${role}.${id}.${expires}`)) || Number(expires) < platform.now()) {
@@ -172,6 +194,7 @@ export function createApp({
       const account = accounts.byId(id);
       if (!account?.subjectId) throw new AppError(401, 'unauthorised', 'Sign in again');
       if (!roles.includes('company')) throw new AppError(403, 'forbidden', 'Wrong account type');
+      companyMay(req, account.subjectId);
       return { role: 'company', id: account.subjectId, staffRole: account.staffRole ?? 'owner', actor: account.phone };
     }
     if (accounts.deleted.has(id)) throw new AppError(401, 'unauthorised', 'This account was deleted');
@@ -179,7 +202,8 @@ export function createApp({
     if (role === 'admin') {
       const member = staff.session(...id.split('~'));
       if (!member) throw new AppError(401, 'unauthorised', 'Sign in again');
-      const areas = areasOf(member);
+      // A role that limits areas is read on every request, so edits apply at once.
+      const areas = staff.areasOf(member);
       const area = areaFor(req.method, new URL(req.url, 'http://local').pathname);
       if (area && !areas.includes(area)) throw new AppError(403, 'forbidden', 'Your role cannot do this');
       req.actor = member.name;
@@ -191,6 +215,7 @@ export function createApp({
       if (s) throw new AppError(403, 'suspended', `Your account is suspended: ${s.reason}. Contact support.`);
     }
     if (role === 'driver' && /\/respond$/.test(req.url) && staff.suspension('driver', id)) throw new AppError(403, 'suspended', 'Your account is suspended. Contact support.');
+    if (role === 'company') companyMay(req, id);
     return { role, id, staffRole: role === 'company' ? 'owner' : undefined, actor: role === 'company' ? 'owner' : undefined };
   }
 
@@ -226,14 +251,14 @@ export function createApp({
     state.unrated = trips.pendingRating(driverId);
     state.signUp = signUpSteps(platform.driver(driverId), fleet, documents, requireDocuments);
     const d = platform.driver(driverId);
-    Object.assign(state.driver, { make: d.make, model: d.model, color: d.color, features: d.features, deliveries: d.deliveries, companyVehicle: !!fleet.activeContract(driverId) });
+    Object.assign(state.driver, { fuel: d.fuel ?? (d.ev ? 'ev' : 'fuel'), make: d.make, model: d.model, color: d.color, features: d.features, deliveries: d.deliveries, companyVehicle: !!fleet.activeContract(driverId) });
     return state;
   }
 
   // New drivers wait for review. Company membership only comes through an approved contract.
   function createDriver(body) {
     const d = platform.addDriver({
-      name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, rangeKm: body.rangeKm,
+      name: body.name, plate: body.plate, vehicleClass: body.vehicleClass, ev: body.ev, fuel: body.fuel, rangeKm: body.rangeKm,
       hasVehicle: body.needsVehicle !== true, features: body.features, deliveries: body.deliveries,
       make: body.make, model: body.model, color: body.color,
       licenceNo: body.licenceNo, ninLast4: body.ninLast4, verified: false,
@@ -296,9 +321,28 @@ export function createApp({
       const who = session(req, 'company');
       if (!staffMay(who.staffRole, path)) throw new AppError(403, 'forbidden', 'Your role cannot upload photos');
       const bytes = await readFileBody(req, MAX_VIDEO_BYTES);
-      const item = fleet.addVehicleMedia(who.id, upload[1], () => documents.saveCarMedia(who.id, bytes));
+      const item = fleet.addVehicleMedia(who.id, upload[1], () => documents.saveCarMedia(who.id, bytes), query.get('view') ?? '');
       logStaff(req, path);
       return item;
+    }
+    if (req.method === 'POST' && (upload = path.match(/^\/v1\/fleet-api\/vehicles\/([\w-]+)\/media$/))) {
+      const companyId = apiCompany(req, { integrations, staff });
+      const bytes = await readFileBody(req, MAX_VIDEO_BYTES);
+      const item = fleet.addVehicleMedia(companyId, upload[1], () => documents.saveCarMedia(companyId, bytes), query.get('view') ?? '');
+      fleet.activity.push({ companyId, by: 'API', action: 'api car photo', at: platform.now() });
+      return { mediaId: item.id, mime: item.mime, view: item.view ?? '' };
+    }
+    if (path === '/v1/me/avatar') {
+      const who = session(req, 'rider', 'driver');
+      if (req.method === 'POST') {
+        documents.setAvatar(who.role, who.id, await readFileBody(req));
+        return { ok: true };
+      }
+    }
+    if (req.method === 'POST' && path === '/v1/me/avatar/remove') {
+      const who = session(req, 'rider', 'driver');
+      documents.removeAvatar(who.role, who.id);
+      return { ok: true };
     }
     if (req.method === 'POST' && path === '/v1/documents') {
       const who = session(req, 'rider', 'driver', 'company');
@@ -355,28 +399,39 @@ export function createApp({
     const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
     let mark = fleet.audit.length;
-    const team = await signed(mark, managedRoutes({ req, path, body, managed, session, tokenFor }));
+    const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, session, tokenFor }));
     if (team !== undefined) return team;
 
-    const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES });
+    const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES, messaging });
     if (person !== undefined) {
       logStaff(req, path);
       return person;
     }
 
-    const outside = await partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature });
+    const linked = await integrationRoutes({ req, path, query, body, platform, fleet, integrations, session, staff });
+    if (linked !== undefined) return linked;
+
+    const inbox = await inboxRoutes({ req, path, body, messaging, managed, hub, session });
+    if (inbox !== undefined) return inbox;
+
+    if (path === '/v1/me/proposal' && req.method === 'POST') return matching.answer(session(req, 'driver').id, body.accept);
+
+    const outside = await partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips });
     if (outside !== undefined) return outside;
 
     const own = await accountRoutes({ req, path, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin });
     if (own !== undefined) return own;
 
     mark = fleet.audit.length;
-    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users }));
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
     }
 
+    if (route === 'POST /v1/orders' || route === 'POST /v1/shared/request') {
+      if (accounts.incomplete(session(req, 'rider').id)) throw new AppError(409, 'profile_needed', 'Add your name and an emergency contact first');
+    }
     if (route === 'POST /v1/quotes') return platform.quote(session(req, 'rider').id, body);
     if (route === 'POST /v1/orders') {
       const { id } = session(req, 'rider');
@@ -452,6 +507,12 @@ export function createApp({
         return send(200, type, await readFile(fileURLToPath(new URL(file, WEB))));
       }
       let m;
+      if (req.method === 'GET' && path === '/v1/me/avatar') {
+        const who = session(req, 'rider', 'driver');
+        const photo = documents.avatar(who.role, who.id);
+        res.writeHead(photo ? 200 : 204, { ...HEADERS, ...(photo && { 'content-type': photo.mime }), 'cache-control': 'private, no-store' });
+        return res.end(photo?.bytes);
+      }
       if (req.method === 'GET' && (m = path.match(/^\/v1\/documents\/([\w-]+)$/))) {
         const who = session(req, 'rider', 'driver', 'company', 'admin');
         const file = documents.open(who.role, who.id, m[1]);
@@ -530,15 +591,20 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const hub = new PartnerHub(platform, file ? process.env.DOCUMENT_KEY || localKey(join(dirname(file), 'document.key')) : undefined);
   const managed = new Managed(platform, fleet);
   const staff = new Staff(platform);
+  // Local webhook addresses are for trying things out on this computer only.
+  const integrations = new Integrations(platform, fleet, { key: file ? process.env.DOCUMENT_KEY || localKey(join(dirname(file), 'document.key')) : undefined, allowLocal: demo && host === '127.0.0.1' });
   const wallet = new Wallet(platform, fleet, managed);
   // The demo shows sign-in codes on screen, so it must never hold a key that moves real money.
   const secretKey = process.env.PAYSTACK_SECRET_KEY;
   if (demo && secretKey && !secretKey.startsWith('sk_test_')) console.warn('Paystack is off: the demo only accepts a test key (sk_test_...).');
   const paystack = createPaystack({ secretKey: demo && !secretKey?.startsWith('sk_test_') ? '' : secretKey });
-  const store = file ? createStore(file, { platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet }) : null;
+  const messaging = createMessaging({ platform, fleet, accounts, staff, managed });
+  const store = file ? createStore(file, { messaging, platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations }) : null;
   const restored = store?.load() ?? false;
+  // Prices saved before a vehicle type existed still need that type.
+  platform.tariff.classes = { ...defaultTariff().classes, ...platform.tariff.classes };
+  if (demo) seedBots(platform);
   if (demo && !restored) {
-    seedBots(platform);
     seedCompany(fleet);
   }
   if (demo) seedRentPlan(fleet);
@@ -552,15 +618,18 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   setInterval(save, 5000).unref();
   for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { save(); store?.close(); process.exit(0); });
   const adminKey = process.env.ADMIN_KEY || randomBytes(9).toString('base64url');
+  const notified = new Set();
   setInterval(() => {
+    messaging.watch(notified);
     platform.tick();
     pool.tick();
     if (demo) runBots(platform, pool);
     hub.deliver().catch((e) => console.error(e));
+    integrations.deliver().catch((e) => console.error(e));
   }, 1000).unref();
   const port = Number(process.env.PORT) || 4173;
   // Local only by default: the demo login must not be reachable from a network.
-  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, paystack, publicUrl: process.env.PUBLIC_URL, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
+  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations, messaging, paystack, publicUrl: process.env.PUBLIC_URL, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
     console.log(`Junction on http://localhost:${port}${demo ? ' (demo drivers on)' : ''}`);
     console.log(paystack ? `Paystack is on (${paystack.test ? 'test' : 'LIVE'} key)` : 'Paystack is off: no PAYSTACK_SECRET_KEY');
     if (!process.env.ADMIN_KEY) console.log(`Admin key for this run: ${adminKey}`);

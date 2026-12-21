@@ -2,7 +2,7 @@
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -21,30 +21,59 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       // Each person is sent only what their role covers.
       const queue = may('verify') ? fleet.reviewQueue() : { companies: [], drivers: [] };
       return {
-        ...queue, incidents: may('safety') ? fleet.incidentsFor() : [],
+        ...queue,
+        // Who to call for a passenger. Only the desk's safety role is sent this.
+        incidents: may('safety') ? fleet.incidentsFor().map((i) => {
+          const rider = accounts.byId(platform.orders.get(i.orderId)?.riderId);
+          return rider ? { ...i, passenger: { name: rider.name, phone: rider.phone, emergencyName: rider.emergencyName, emergencyPhone: rider.emergencyPhone } } : i;
+        }) : [],
         tickets: may('safety') ? [...fleet.tickets.values()] : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };
     }
     if ((m = match('GET', /^\/v1\/admin\/trips\/([\w-]+)\/drivers$/))) return ops.assignable(m[1]);
     if ((m = match('POST', /^\/v1\/admin\/trips\/([\w-]+)\/assign$/))) return ops.assign(m[1], body);
-    if (route === 'GET /v1/admin/users') return users.list({ q: query.get('q') ?? '', kind: query.get('kind') ?? '' });
-    if ((m = match('POST', /^\/v1\/admin\/users\/(rider|driver)\/([\w-]+)$/))) {
+    if (route === 'GET /v1/admin/users') return users.list(Object.fromEntries(query));
+    if ((m = match('POST', /^\/v1\/admin\/users\/(rider|driver|company)\/([\w-]+)$/))) {
       users.suspend(m[1], m[2], body, who.name);
       fleet.audit.push({ action: body.suspend ? 'suspended' : 'restored', kind: m[1], id: m[2], reason: body.suspend ? String(body.reason).slice(0, 200) : '', at: platform.now() });
       return { ok: true };
     }
     if (route === 'GET /v1/admin/staff') return staff.list();
     if (route === 'POST /v1/admin/staff') {
-      const made = staff.add(body);
+      const made = staff.add(body, who.areas);
       fleet.audit.push({ action: 'added', kind: 'staff member', id: made.member.id, reason: '', detail: `${made.member.name}, ${made.member.roleLabel}`, at: platform.now() });
       return made;
     }
     if ((m = match('POST', /^\/v1\/admin\/staff\/([\w-]+)$/))) {
-      const changed = staff.change(who.id, m[1], body);
+      const changed = staff.change(who.id, m[1], body, who.areas);
       const what = [body.role && `role ${changed.member.roleLabel}`, typeof body.active === 'boolean' && (body.active ? 'access restored' : 'access removed'), body.newKey && 'new key'].filter(Boolean).join(', ');
       fleet.audit.push({ action: 'changed', kind: 'staff member', id: m[1], reason: '', detail: `${changed.member.name}: ${what}`, at: platform.now() });
       return changed;
+    }
+    if (route === 'POST /v1/admin/roles') {
+      const saved = staff.saveRole(body, who.areas);
+      fleet.audit.push({ action: body.id ? 'changed' : 'added', kind: 'role', id: saved.id, reason: '', detail: `${saved.label}: ${saved.areas.join(', ')}`, at: platform.now() });
+      return saved;
+    }
+    if ((m = match('POST', /^\/v1\/admin\/roles\/([\w-]+)\/remove$/))) {
+      const gone = staff.removeRole(m[1], who.areas);
+      fleet.audit.push({ action: 'removed', kind: 'role', id: m[1], reason: '', detail: gone.label, at: platform.now() });
+      return { ok: true };
+    }
+    if (route === 'GET /v1/admin/integrations') return integrations.list();
+    if ((m = match('POST', /^\/v1\/admin\/integrations\/([\w-]+)$/))) {
+      const why = String(body.reason ?? '').trim().slice(0, 200);
+      if (!why) throw new AppError(400, 'missing_field', 'Say why you are making this change');
+      integrations.setEnabled(m[1], body.enabled === true);
+      fleet.audit.push({ action: body.enabled === true ? 'switched on' : 'switched off', kind: 'company integration', id: m[1], reason: why, at: platform.now() });
+      return { ok: true };
+    }
+    if ((m = match('GET', /^\/v1\/admin\/users\/(rider|driver|company|staff)\/([\w-]+)$/))) {
+      // Looking at someone's records is itself recorded.
+      const record = users.detail(m[1], m[2], who.areas);
+      fleet.audit.push({ action: 'viewed records of', kind: m[1] === 'staff' ? 'staff member' : m[1], id: m[2], reason: '', at: platform.now() });
+      return record;
     }
     if ((m = match('POST', /^\/v1\/admin\/disputes\/([\w-]+)$/))) return trips.resolveDispute(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/documents\/([\w-]+)$/))) {
@@ -70,6 +99,15 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       const live = ops.live();
       return may('safety') || may('fleet') ? live : { counts: live.counts, trips: [], drivers: [] };
     }
+    if (route === 'GET /v1/admin/matching') return matching.list();
+    if ((m = match('POST', /^\/v1\/admin\/matching\/([\w-]+)$/))) return matching.propose(m[1], body);
+    if (route === 'GET /v1/admin/messages') return messaging.threads();
+    if (route === 'POST /v1/admin/messages') return body.everyone === true ? messaging.broadcast(body, who.name) : messaging.send(body.kind, body.id, body.text, who.name);
+    if ((m = match('GET', /^\/v1\/admin\/messages\/directory\/(\w+)$/))) return messaging.directory(m[1]);
+    if ((m = match('GET', /^\/v1\/admin\/messages\/(\w+)\/([\w-]+)$/))) return messaging.conversation(m[1], m[2]);
+    if ((m = match('POST', /^\/v1\/admin\/partners\/([\w-]+)\/save$/))) return ops.savePartner(m[1], body);
+    if (route === 'GET /v1/admin/trips') return ops.trips(Object.fromEntries(query));
+    if ((m = match('GET', /^\/v1\/admin\/trips\/([\w-]+)$/))) return ops.trip(m[1]);
     if ((m = match('POST', /^\/v1\/admin\/trips\/([\w-]+)\/cancel$/))) return ops.cancelTrip(m[1], body);
     if (route === 'GET /v1/admin/audit') return ops.audit();
     if (route === 'GET /v1/admin/pricing') return ops.pricing();
