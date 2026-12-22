@@ -24,6 +24,8 @@ export class Accounts {
     this.accounts = new Map(); // "role:phone" -> { id, role, phone, name, subjectId, createdAt }
     this.codes = new Map(); // "role:phone" -> { hash, expiresAt, tries, sent: [] }
     this.deleted = new Set(); // ids whose sessions must no longer work
+    this.ended = new Map(); // tag of a signed-out session -> when it would have run out
+    this.endedAll = new Map(); // "role.id" -> sessions begun up to this moment are over
   }
 
   start(role, phone) {
@@ -50,11 +52,22 @@ export class Accounts {
     pending.hash = null; // single use; the send history stays for rate limiting
     let account = this.accounts.get(key);
     if (!account) {
+      this.mayJoin?.(role);
       account = { id: randomUUID(), role, phone: number, name: '', subjectId: null, createdAt: this.now() };
       this.accounts.set(key, account);
     }
     if (name) account.name = String(name).trim().slice(0, 40);
     return account;
+  }
+
+  signOut(person, tag, expires, everywhere) {
+    for (const [old, at] of this.ended) if (at < this.now()) this.ended.delete(old);
+    this.ended.set(tag, expires);
+    if (everywhere) this.endedAll.set(person, this.now());
+  }
+
+  signedOut(person, tag, begunAt) {
+    return this.ended.has(tag) || begunAt <= (this.endedAll.get(person) ?? -Infinity);
   }
 
   byId(id) {

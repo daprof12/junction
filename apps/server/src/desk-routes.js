@@ -44,7 +44,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
     }
   }
   if (may('money')) {
-    for (const w of wallet.board(() => ({})).waiting) add('Wallets', w.id, 'Wallet', w.type === 'topup' ? 'Payment to confirm' : 'Withdrawal to pay', '', w.at);
+    for (const w of wallet.board(() => ({})).waiting) add('Wallets', w.id, 'Wallet', w.first ? 'Second approval needed' : w.type === 'topup' ? 'Payment to confirm' : 'Withdrawal to pay', w.first ? `First approved by ${w.first.name}` : '', w.first?.at ?? w.at);
   }
   if (may('messages')) {
     for (const t of messaging.threads().threads) if (t.unread) add('Messages', `${t.kind}:${t.id}`, 'chat', `Message from ${t.name}`, t.last.slice(0, 80), t.at);
@@ -54,13 +54,14 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
   return out.sort((a, b) => b.urgent - a.urgent || b.at - a.at);
 }
 
-export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling }) {
+export function deskRoutes({ req, path, query, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling, settings }) {
   if (!/^\/v1\/admin\/(me|notifications)(\/|$)/.test(path)) return undefined;
   const who = session(req, 'admin');
   const route = `${req.method} ${path}`;
 
   if (route === 'GET /v1/admin/me') {
-    return { id: who.id, name: who.id === OWNER.id ? 'Owner' : who.name, role: who.role, roleLabel: staff.role(who.memberRole)?.label ?? 'No role', areas: who.areas, owner: who.id === OWNER.id };
+    return { id: who.id, name: who.id === OWNER.id ? 'Owner' : who.name, role: who.role, roleLabel: staff.role(who.memberRole)?.label ?? 'No role', areas: who.areas, owner: who.id === OWNER.id, idleMin: settings.get('idleMin'),
+      ...(who.areas.includes('safety') && { police: { name: settings.get('policeName'), phone: settings.get('policePhone') } }) };
   }
 
   if (route === 'GET /v1/admin/notifications') {
@@ -68,6 +69,8 @@ export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, 
     const seenAt = staff.profile(who.id).seenAt ?? 0;
     // An open SOS stays unread until someone acknowledges it.
     const all = waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, managed, settling, nameOf }).map((x) => ({ ...x, unread: x.urgent || x.at > seenAt }));
+    // The dashboard lists the work that is done on other pages, oldest first.
+    if (query.get('for') === 'dashboard') return all.filter((x) => ['Wallets', 'Fleet'].includes(x.page) || (x.page === 'Messages' && x.icon === 'chat')).sort((a, b) => b.urgent - a.urgent || a.at - b.at).slice(0, 200);
     const pages = {};
     for (const x of all) pages[x.page] = (pages[x.page] ?? 0) + 1;
     return { unread: all.filter((x) => x.unread).length, total: all.length, pages, items: all.slice(0, LIST) };

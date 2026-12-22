@@ -8,17 +8,22 @@ import {
 const ACTIVE = new Set(['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS']);
 const OWN = 'Junction';
 const blur = (n) => Math.round(n * 1000) / 1000;
+const kerbs = new WeakMap(); // driver -> their blurred spot, moved onto the road beside it
 const tenth = (km) => Math.round(km * 10) / 10;
 
 // Brand, model and colour as typed: short, and only ever shown as text.
 const look = (value) => String(value ?? '').trim().slice(0, 30);
 
 export class Platform {
-  constructor({ now = Date.now, partners = {}, levyKobo = 0 } = {}) {
+  constructor({ now = Date.now, partners = {}, levyKobo = 0, roads = null } = {}) {
     this.now = now;
+    this.roads = roads; // the street network; without one, distances are straight lines x 1.35
     this.partners = partners; // id -> { name, secret, supplyBps, demandBps }
     this.levyKobo = levyKobo;
     this.tariff = defaultTariff();
+    this.rules = { ...RULES }; // the ones operations can change are set by settings.js
+    this.mayBook = () => true; // throws when a service is switched off; false for a vehicle type that is off
+    this.mayPayBy = () => true;
     this.partnerSettings = {}; // suspensions and fee shares changed by operations
     this.drivers = new Map();
     this.orders = new Map();
@@ -32,6 +37,13 @@ export class Platform {
 
   operatorName(partnerId) {
     return partnerId ? this.partners[partnerId].name : OWN;
+  }
+
+  // How far and how long by road.
+  way(from, to) {
+    if (this.roads) return this.roads.route(from, to);
+    const km = roadKm(from, to);
+    return { km, minutes: minutesFor(km) };
   }
 
   fare(vehicleClass, km, minutes) {
@@ -62,7 +74,7 @@ export class Platform {
 
   // ---- drivers ----
   addDriver({ name, vehicleClass = 'economy', plate, ev = false, fuel, rangeKm = 0, partnerId = null, verified = false, rating = 4.8, bot = false, hasVehicle = true, licenceNo = '', ninLast4 = '', features = [], deliveries = true, make, model, color }) {
-    if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    if (!Object.hasOwn(CLASSES, vehicleClass)) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
     const driver = {
       id: randomUUID(), mapRef: randomUUID(), name: String(name || '').trim().slice(0, 40), vehicleClass,
       plate: String(plate || '').trim().toUpperCase().slice(0, 12), fuel: fuelOf(fuel, ev), ev: fuelOf(fuel, ev) === 'ev', rangeKm: Math.max(0, Number(rangeKm) || 0),
@@ -121,7 +133,7 @@ export class Platform {
     const order = this.order(orderId);
     if (order.shared) throw new AppError(409, 'shared', 'Shared rides are matched automatically');
     if (!['SEARCHING', 'ACCEPTED', 'ARRIVED'].includes(order.state)) throw new AppError(409, 'bad_state', `Order is ${order.state}`);
-    return this.candidates({ ...order, operator: undefined, excluded: new Set() }, RULES.radiiKm.at(-1))
+    return this.candidates({ ...order, operator: undefined, excluded: new Set() }, this.rules.radiiKm.at(-1))
       .filter((c) => c.driver.id !== order.driverId && c.driver.id !== order.offer?.driverId);
   }
 
@@ -144,7 +156,7 @@ export class Platform {
     }
     order.searchSince = this.now();
     order.excluded.delete(driverId);
-    this.#offer(order, found, RULES.radiiKm.at(-1));
+    this.#offer(order, found, this.rules.radiiKm.at(-1));
     return order;
   }
 
@@ -230,17 +242,19 @@ export class Platform {
     if (mode === 'delivery' && !(Number.isFinite(weightKg) && weightKg > 0 && weightKg <= CLASSES.truck.maxKg)) {
       throw new AppError(400, 'bad_weight', `Package weight must be above 0 and at most ${CLASSES.truck.maxKg} kg`);
     }
+    this.mayBook(mode);
     const needs = cleanList(requirements);
     const from = assertPoint(pickup, 'pickup');
     const to = assertPoint(dropoff, 'dropoff');
-    const km = roadKm(from, to);
-    if (km < 0.3 || km > 100) throw new AppError(400, 'bad_trip', 'Trip must be between 0.3 and 100 km');
-    const minutes = minutesFor(km);
-    const widest = RULES.radiiKm.at(-1);
+    const { km, minutes } = this.way(from, to);
+    if (km < 0.3 || km > this.rules.maxTripKm) throw new AppError(400, 'bad_trip', `Trip must be between 0.3 and ${this.rules.maxTripKm} km`);
+    const widest = this.rules.radiiKm.at(-1);
     const options = [];
+    // The kind of car that would come first, so the list can show it.
+    const looks = (d, brand) => ({ model: d?.model ?? '', color: d?.color ?? '', brand });
     for (const vehicleClass of Object.keys(CLASSES)) {
       const spec = CLASSES[vehicleClass];
-      if (km > (spec.maxKm ?? Infinity) || !spec.modes.includes(mode)) continue;
+      if (km > (spec.maxKm ?? Infinity) || !spec.modes.includes(mode) || !this.mayBook(mode, vehicleClass)) continue;
       if (mode === 'delivery' && weightKg > spec.maxKg) continue;
       const fareKobo = this.fare(vehicleClass, km, minutes);
       const near = this.candidates({ vehicleClass, pickup: from, km, mode, requirements: needs }, widest);
@@ -249,16 +263,18 @@ export class Platform {
         const best = byOperator.get(c.driver.partnerId);
         if (!best || c.pickupKm < best.pickupKm) byOperator.set(c.driver.partnerId, c);
       }
-      const eta = (c) => minutesFor(c.pickupKm * 1.35);
+      const eta = (c) => (this.roads ? this.way(c.driver.location, from).minutes : minutesFor(c.pickupKm * 1.35));
       const base = { vehicleClass, label: CLASSES[vehicleClass].label, fareKobo };
       options.push({
         ...base, optionId: `${vehicleClass}:any`, operatorName: 'Fastest available',
-        etaMin: near.length ? Math.min(...near.map(eta)) : null, ev: false, available: near.length > 0,
+        etaMin: near.length ? Math.min(...[...byOperator.values()].map(eta)) : null, ev: false, available: near.length > 0,
+        ...looks(near[0]?.driver, null),
       });
       for (const [partnerId, c] of byOperator) {
         options.push({
           ...base, optionId: `${vehicleClass}:${partnerId ?? 'own'}`, operator: partnerId,
           operatorName: this.operatorName(partnerId), etaMin: eta(c), ev: c.driver.ev, available: true,
+          ...looks(c.driver, this.brandOf?.(c.driver) ?? null),
         });
       }
     }
@@ -270,7 +286,9 @@ export class Platform {
   // ---- orders ----
   // A wallet ride is only booked when the wallet can cover it.
   payMethod(riderId, payment, fareKobo, orderId) {
-    if (payment !== 'wallet') return payment === 'transfer' ? 'transfer' : 'cash';
+    const way = ['wallet', 'transfer'].includes(payment) ? payment : 'cash';
+    if (!this.mayPayBy(way)) throw new AppError(409, 'pay_off', 'That way to pay is not available. Choose another.');
+    if (way !== 'wallet') return way;
     if (!this.canPay) throw new AppError(400, 'no_wallet', 'Wallet payment is not available');
     this.canPay(riderId, fareKobo, orderId);
     return 'wallet';
@@ -285,15 +303,16 @@ export class Platform {
     if (quote.expiresAt < this.now()) throw new AppError(409, 'quote_expired', 'Price expired, please refresh');
     const option = quote.options.find((o) => o.optionId === optionId);
     if (!option) throw new AppError(400, 'bad_option', 'Unknown ride option');
+    if (!this.mayBook(quote.mode, option.vehicleClass)) throw new AppError(409, 'not_available', 'That vehicle type is not available. Choose another.');
     for (const o of this.orders.values()) {
       if (o.riderId === riderId && ACTIVE.has(o.state)) throw new AppError(409, 'ride_in_progress', 'You already have a ride in progress');
     }
-    const fareKobo = offerKobo == null ? option.fareKobo : checkOffer(option.fareKobo, offerKobo);
+    const fareKobo = offerKobo == null ? option.fareKobo : checkOffer(option.fareKobo, offerKobo, this.rules);
     // A car tapped on the map is asked first, if it can still take this trip.
     let preferred = null;
     if (carRef) {
       const probe = { vehicleClass: option.vehicleClass, pickup: quote.pickup, km: quote.km, operator: option.operator, mode: quote.mode, requirements: quote.requirements };
-      preferred = this.candidates(probe, RULES.radiiKm.at(-1)).find((c) => c.driver.mapRef === carRef)?.driver;
+      preferred = this.candidates(probe, this.rules.radiiKm.at(-1)).find((c) => c.driver.mapRef === carRef)?.driver;
       if (!preferred) throw new AppError(409, 'car_gone', 'That car cannot take this trip any more. Choose another.');
     }
     const order = this.#newOrder({
@@ -314,11 +333,12 @@ export class Platform {
     if (this.idem.has(key)) return this.orders.get(this.idem.get(key));
     const from = assertPoint(pickup, 'pickup');
     const to = assertPoint(dropoff, 'dropoff');
-    const km = roadKm(from, to);
-    if (km < 0.3 || km > 100) throw new AppError(400, 'bad_trip', 'Trip must be between 0.3 and 100 km');
-    if (!CLASSES[vehicleClass]?.modes.includes('ride')) throw new AppError(400, 'bad_class', 'Partner orders are rides only for now');
+    const { km, minutes } = this.way(from, to);
+    if (km < 0.3 || km > this.rules.maxTripKm) throw new AppError(400, 'bad_trip', `Trip must be between 0.3 and ${this.rules.maxTripKm} km`);
+    if (!Object.hasOwn(CLASSES, vehicleClass) || !CLASSES[vehicleClass].modes.includes('ride')) throw new AppError(400, 'bad_class', 'Partner orders are rides only for now');
+    if (!this.mayBook('ride', vehicleClass)) throw new AppError(409, 'not_available', 'That vehicle type is not available');
     if (km > (CLASSES[vehicleClass]?.maxKm ?? Infinity)) throw new AppError(400, 'bad_trip', 'Trip too long for this vehicle');
-    const fare = checkOffer(this.fare(vehicleClass, km, minutesFor(km)), fareKobo);
+    const fare = checkOffer(this.fare(vehicleClass, km, minutes), fareKobo, this.rules);
     const order = this.#newOrder({
       riderId: null, sourcePartner: partnerId, partnerRef: String(partnerRef).slice(0, 64),
       pickup: from, dropoff: to, km, vehicleClass, fareKobo: fare, payment: 'partner', operator: undefined,
@@ -347,9 +367,9 @@ export class Platform {
     const order = this.order(orderId);
     if (order.riderId !== riderId) throw new AppError(403, 'not_yours', 'Not your ride');
     if (order.state !== 'SEARCHING') throw new AppError(409, 'bad_state', `Order is ${order.state}`);
-    const fare = checkOffer(order.estimateKobo, offerKobo);
+    const fare = checkOffer(order.estimateKobo, offerKobo, this.rules);
     if (fare <= order.fareKobo) throw new AppError(400, 'not_higher', 'Offer more than the current price');
-    if (order.payment === 'wallet') this.payMethod(riderId, 'wallet', fare, order.id);
+    if (order.payment === 'wallet') this.canPay(riderId, fare, order.id);
     if (order.offer) this.#release(order.offer.driverId);
     order.offer = null;
     order.fareKobo = fare;
@@ -367,6 +387,7 @@ export class Platform {
       pin: String(randomInt(0, 10000)).padStart(4, '0'), pinTries: 0, createdAt: this.now(),
       searchSince: this.now(), acceptedAt: null, cancelFeeKobo: 0, split: null, events: [],
       rates: {
+        cancelFreeMs: this.rules.cancelFreeMs,
         own: this.tariff.ownFeeBps, network: this.tariff.networkFeeBps, cancelFeeKobo: this.tariff.cancelFeeKobo,
         shares: Object.fromEntries(Object.entries(this.partners).map(([id, x]) => [id, { supplyBps: x.supplyBps, demandBps: x.demandBps }])),
       },
@@ -412,19 +433,28 @@ export class Platform {
   // ---- dispatch ----
   #dispatch(order) {
     if (order.shared || order.state !== 'SEARCHING' || order.offer) return; // shared rides are matched by Pool
-    const asked = order.preferred && this.candidates(order, RULES.radiiKm.at(-1)).find((c) => c.driver.id === order.preferred);
-    for (const radius of asked ? [RULES.radiiKm.at(-1)] : RULES.radiiKm) {
-      const best = asked || this.candidates(order, radius)[0];
+    const asked = order.preferred && this.candidates(order, this.rules.radiiKm.at(-1)).find((c) => c.driver.id === order.preferred);
+    for (const radius of asked ? [this.rules.radiiKm.at(-1)] : this.rules.radiiKm) {
+      const best = asked || this.#closest(order, radius);
       if (!best) continue;
       this.#offer(order, best, radius);
       return;
     }
   }
 
+  // The best few, ranked again by how far they really have to drive.
+  #closest(order, radius) {
+    const found = this.candidates(order, radius);
+    if (!this.roads || found.length < 2) return found[0];
+    const now = this.now();
+    return found.slice(0, 6).map((c) => ({ ...c, score: scoreDriver(c.driver, Math.min(radius, this.way(c.driver.location, order.pickup).km / 1.35), radius, now) }))
+      .sort((a, b) => b.score - a.score)[0];
+  }
+
   #offer(order, { driver: d, pickupKm }, radiusKm) {
     d.lock = order.id;
     d.offered += 1;
-    order.offer = { driverId: d.id, pickupKm, radiusKm, expiresAt: this.now() + RULES.offerMs };
+    order.offer = { driverId: d.id, pickupKm, radiusKm, expiresAt: this.now() + this.rules.offerMs };
     this.#log(order, 'offered');
   }
 
@@ -447,7 +477,7 @@ export class Platform {
         order.offer = null;
         this.#log(order, 'offer_expired');
       }
-      if (!order.offer && now - order.searchSince >= RULES.searchMs) this.#move(order, ['SEARCHING'], 'NO_DRIVER');
+      if (!order.offer && now - order.searchSince >= this.rules.searchMs) this.#move(order, ['SEARCHING'], 'NO_DRIVER');
       else this.#dispatch(order);
     }
   }
@@ -511,6 +541,8 @@ export class Platform {
     }
     this.#move(order, ['IN_PROGRESS'], 'COMPLETED');
     const d = this.driver(driverId);
+    // For the desk, when someone says the trip ended in the wrong place.
+    if (d.location) order.endedAwayKm = tenth(straightKm(d.location, order.dropoff));
     order.split = splitFare({
       fare: order.fareKobo,
       ...this.#feeInputs(order, d),
@@ -526,21 +558,40 @@ export class Platform {
     return order;
   }
 
-  riderCancel(riderId, orderId) {
+  // Trips keep the free time that was promised when they were booked.
+  #freeMs(order) {
+    return order.rates?.cancelFreeMs ?? this.rules.cancelFreeMs;
+  }
+
+  // What cancelling costs the passenger at this moment.
+  cancelCost(order) {
+    const late = order.acceptedAt && this.now() - order.acceptedAt > this.#freeMs(order);
+    return late ? order.rates?.cancelFeeKobo ?? RULES.cancelFeeKobo : 0;
+  }
+
+  // Why a trip was cancelled, for the desk. It is not shown to the other person.
+  #why(order, by, reason) {
+    const text = String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 200);
+    if (text) (order.cancelReasons ??= []).push({ by, reason: text, at: this.now() });
+  }
+
+  riderCancel(riderId, orderId, reason) {
     const order = this.order(orderId);
     if (order.riderId !== riderId) throw new AppError(403, 'not_yours', 'Not your ride');
-    const late = order.acceptedAt && this.now() - order.acceptedAt > RULES.cancelFreeMs;
+    const cost = this.cancelCost(order);
     this.#move(order, ['SEARCHING', 'ACCEPTED', 'ARRIVED'], 'CANCELLED');
-    if (late) order.cancelFeeKobo = order.rates?.cancelFeeKobo ?? RULES.cancelFeeKobo;
+    this.#why(order, 'passenger', reason);
+    if (cost) order.cancelFeeKobo = cost;
     this.#release(order.offer?.driverId ?? order.driverId);
     order.offer = null;
     this.tick();
     return order;
   }
 
-  driverCancel(driverId, orderId) {
+  driverCancel(driverId, orderId, reason) {
     const order = this.#assigned(driverId, orderId);
     this.#move(order, ['ACCEPTED', 'ARRIVED'], 'SEARCHING');
+    this.#why(order, 'driver', reason);
     order.excluded.add(driverId);
     order.cancelledBy.add(driverId);
     order.driverId = null;
@@ -612,9 +663,21 @@ export class Platform {
     return this.#mapCar(d);
   }
 
+  // Rounded first, then put on the nearest road, so the true spot cannot be worked out from it.
+  #spot(d) {
+    const [lat, lng] = [blur(d.location.lat), blur(d.location.lng)];
+    if (!this.roads) return { lat, lng };
+    const had = kerbs.get(d);
+    if (had?.lat === lat && had.lng === lng) return had.at;
+    const { lat: y, lng: x } = this.roads.onRoad({ lat, lng });
+    const at = { lat: Math.round(y * 1e5) / 1e5, lng: Math.round(x * 1e5) / 1e5 };
+    kerbs.set(d, { lat, lng, at });
+    return at;
+  }
+
   #mapCar(d) {
     return {
-      ref: d.mapRef, lat: blur(d.location.lat), lng: blur(d.location.lng), vehicleClass: d.vehicleClass, ev: d.ev,
+      ref: d.mapRef, ...this.#spot(d), vehicleClass: d.vehicleClass, ev: d.ev,
       features: d.features, deliveries: d.deliveries, operatorName: this.operatorName(d.partnerId),
       make: d.make, model: d.model, color: d.color, brand: this.brandOf?.(d) ?? null,
     };
@@ -623,14 +686,14 @@ export class Platform {
   // Progress of a search, so the rider knows what is happening.
   #search(order) {
     const offered = order.offer && this.drivers.get(order.offer.driverId);
-    const radiusKm = order.offer?.radiusKm ?? RULES.radiiKm.at(-1);
+    const radiusKm = order.offer?.radiusKm ?? this.rules.radiiKm.at(-1);
     const count = (type) => order.events.filter((e) => e.type === type).length;
-    const km = offered && roadKm(offered.location, order.pickup);
+    const way = offered && this.way(offered.location, order.pickup);
     return {
       radiusKm, nearby: this.candidates(order, radiusKm).length + (offered ? 1 : 0),
       asked: count('offered'), declined: count('declined') + count('offer_expired'),
       candidate: offered ? {
-        ...this.#mapCar(offered), distanceKm: tenth(km), etaMin: minutesFor(km),
+        ...this.#mapCar(offered), distanceKm: tenth(way.km), etaMin: way.minutes,
         secondsLeft: Math.max(0, Math.ceil((order.offer.expiresAt - this.now()) / 1000)),
       } : null,
     };
@@ -652,9 +715,9 @@ export class Platform {
     const chat = call && !order.shared; // a shared car has one group chat instead
     if (audience === 'rider') {
       const goal = order.state === 'ACCEPTED' ? order.pickup : order.state === 'IN_PROGRESS' ? order.dropoff : null;
-      const km = d && goal ? roadKm(d.location, goal) : null;
+      const way = d && goal ? this.way(d.location, goal) : null;
       return {
-        ...base, chat, call, cancelFeeKobo: order.cancelFeeKobo, estimateKobo: order.estimateKobo, parcel,
+        ...base, chat, call, cancelFeeKobo: order.cancelFeeKobo, cancelCostKobo: this.cancelCost(order), freeCancelUntil: order.acceptedAt ? order.acceptedAt + this.#freeMs(order) : null, estimateKobo: order.estimateKobo, parcel,
         dropoffCode: order.mode === 'delivery' && live ? order.dropoffCode : undefined,
         pin: ['ACCEPTED', 'ARRIVED'].includes(order.state) ? order.pin : undefined,
         // The assigned driver's live position is shared only while the job is running.
@@ -663,13 +726,19 @@ export class Platform {
           vehicleClass: d.vehicleClass, make: d.make, model: d.model, color: d.color,
           ...(live && { ref: d.mapRef, lat: d.location.lat, lng: d.location.lng }),
         },
-        etaMin: km === null ? undefined : minutesFor(km), distanceKm: km === null ? undefined : tenth(km),
+        etaMin: way?.minutes, distanceKm: way ? tenth(way.km) : undefined,
         search: order.state === 'SEARCHING' ? this.#search(order) : undefined,
       };
     }
     // Recipient contact is shown only to the driver carrying the package.
     if (audience === 'driver') return { ...base, chat, split: order.split, parcel: live ? parcel : base.parcel };
     return { ...base, partnerRef: order.partnerRef, driver: d && { name: d.name, plate: d.plate } };
+  }
+
+  #toPickup(d, order) {
+    if (!this.roads) return { pickupKm: tenth(order.offer.pickupKm) };
+    const way = this.way(d.location, order.pickup);
+    return { pickupKm: tenth(way.km), pickupMinutes: way.minutes };
   }
 
   driverState(driverId) {
@@ -681,14 +750,14 @@ export class Platform {
     if (order?.state === 'SEARCHING') {
       const preview = splitFare({ fare: order.fareKobo, ...this.#feeInputs(order, d) });
       offer = {
-        ...this.view(order, 'driver'), split: preview, pickupKm: Math.round(order.offer.pickupKm * 10) / 10,
+        ...this.view(order, 'driver'), split: preview, ...this.#toPickup(d, order),
         secondsLeft: Math.max(0, Math.ceil((order.offer.expiresAt - this.now()) / 1000)),
       };
     } else if (order) {
       trip = this.view(order, 'driver');
     }
     return {
-      driver: { ref: d.mapRef, lat: d.location?.lat, lng: d.location?.lng, vehicleClass: d.vehicleClass, name: d.name, plate: d.plate, verified: d.verified, rejection: d.rejection, hasVehicle: d.hasVehicle, online: d.online, ev: d.ev, rangeKm: Math.round(d.rangeKm), operatorName: this.operatorName(d.partnerId) },
+      driver: { ref: d.mapRef, lat: d.location?.lat, lng: d.location?.lng, vehicleClass: d.vehicleClass, make: d.make, model: d.model, color: d.color, brand: this.brandOf?.(d) ?? null, name: d.name, plate: d.plate, verified: d.verified, rejection: d.rejection, hasVehicle: d.hasVehicle, online: d.online, ev: d.ev, rangeKm: Math.round(d.rangeKm), operatorName: this.operatorName(d.partnerId) },
       earningsKobo: d.earningsKobo, trips: d.completed, offer, trip,
     };
   }

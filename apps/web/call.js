@@ -2,6 +2,7 @@
 // or with the ordinary phone. One per ride; the screen for a ringing call sits above everything.
 import { $, api, button, el } from '/common.js';
 import { icon } from '/icons.js';
+import { ringFor, stopRing } from '/alert.js';
 
 const fail = (e) => ($('error').textContent = e.message);
 
@@ -20,8 +21,15 @@ export function callKit(token, orderId, who) {
   let busy = false;
   let dismissed = '';
   let stopped = false;
+  let rang = false; // several passengers may each have a line, so only the one ringing may stop the sound
+
+  const quiet = () => {
+    if (rang) stopRing('call');
+    rang = false;
+  };
 
   function close() {
+    quiet();
     call?.stream.getTracks().forEach((t) => t.stop());
     call?.peer.close();
     call = null;
@@ -102,6 +110,7 @@ export function callKit(token, orderId, who) {
   }
 
   async function answer(incoming) {
+    quiet();
     call = { id: incoming.id, ...(await open()) };
     overlay(`active:${incoming.id}`, `On a call with ${who}`, mute(), action('Hang up', () => hangUp(incoming.id), 'danger'));
     try {
@@ -142,6 +151,8 @@ export function callKit(token, orderId, who) {
         }
       } else if (data.state === 'RINGING' && !data.mine && data.id !== dismissed) {
         const incoming = data;
+        rang = true;
+        ringFor('call', incoming.id);
         overlay(`ringing:${incoming.id}`, `${who[0].toUpperCase()}${who.slice(1)} is calling`,
           action('Answer', () => answer(incoming), 'primary'), action('Decline', () => hangUp(incoming.id), 'danger'));
       } else if (screen) close();

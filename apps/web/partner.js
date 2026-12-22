@@ -1,18 +1,21 @@
 // A partner company's own screens: setup steps, keys, drivers, messages and statement.
+import { ask, sure } from '/confirm.js';
 import { $, api, board, button, card, el, empty, h2, naira, p, render, row, stats, submitOnEnter } from '/common.js';
+import { brandEditor } from '/livery.js';
 import { field } from '/widgets.js';
-import { inboxCard, pushOff } from '/messaging.js';
+import { inboxCard, endSession } from '/messaging.js';
 
 let token = sessionStorage.getItem('partner');
+let brandCard = null;
 let newKeys = null; // shown once, until the page is left
-const TABS = ['Home', 'Drivers and cars', 'Trips', 'Reports', 'Messages', 'API'];
+const TABS = ['Home', 'Drivers and cars', 'Trips', 'Your brand', 'Reports', 'Messages', 'API'];
 let tab = TABS[0];
 
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'short', timeStyle: 'short' });
 const owes = (kobo) => (kobo === 0 ? 'Nothing owed' : kobo > 0 ? `Junction owes you ${naira(kobo)}` : `You owe Junction ${naira(-kobo)}`);
 
 async function signOut() {
-  await pushOff(token);
+  await endSession(token);
   sessionStorage.removeItem('partner');
   location.reload();
 }
@@ -32,6 +35,12 @@ function signIn() {
     box.classList.add('narrow');
     return [box];
   });
+}
+
+async function sendFile(path, file) {
+  const res = await fetch(path, { method: 'POST', headers: { authorization: `Bearer ${token}` }, body: file });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error.message);
 }
 
 async function download() {
@@ -57,6 +66,17 @@ const PAGES = {
     p(x.hasVehicle ? [x.car, x.plate, x.vehicleClass, x.fuel].filter(Boolean).join(' · ') : 'No car yet'),
     p(`${x.ref ? `Your reference ${x.ref} · ` : ''}${x.trips} trips`, 'muted'))), 'No drivers registered yet.'),
   Trips: (d) => [...list('Live now', d.live.map(trip), 'No trip is running.'), ...list('Finished', d.completed.map(trip), 'Completed and cancelled trips show here.')],
+  'Your brand': (d) => {
+    // Kept while the page refreshes, so nothing being chosen is lost.
+    brandCard ??= brandEditor({
+      name: d.name, brand: d.brand, logo: d.brand.logo,
+      async save({ color, livery, logo }) {
+        if (logo) await sendFile('/v1/portal/brand/logo', logo);
+        await api('/v1/portal/brand', { method: 'POST', token, body: { color, livery } });
+      },
+    });
+    return [brandCard];
+  },
   Reports: (d) => [
     card(h2('Statement'), p(owes(d.statement.balanceKobo), 'money'), p('A record of fares and shares. No money is moved by Junction.', 'muted'),
       ...d.statement.rows.slice(0, 20).map((r) => row(`${when(r.at)} · ${r.role}${r.partnerRef ? ` · ${r.partnerRef}` : ''} · fare ${naira(r.fareKobo)}`, owes(r.balanceKobo))),
@@ -81,7 +101,7 @@ const PAGES = {
       newKeys ? el('div', {}, p('Copy these now. They are not shown again.', 'warn'), newKeys.secret ? p(`Signing secret: ${newKeys.secret}`, 'code') : null, p(`Portal key: ${newKeys.portalKey}`, 'code')) : null,
       p('New keys stop the old ones at once, and you sign in again with the new portal key.', 'muted'),
       button('Issue new keys', async () => {
-        if (!window.confirm('Your app will stop working until you give it the new secret. Continue?')) return;
+        if (!(await ask({ title: 'Issue new keys?', text: 'Your app stops working until you give it the new secret.', yes: 'Issue new keys' }))) return;
         newKeys = await api('/v1/portal/keys', { method: 'POST', token });
         token = (await api('/v1/portal/session', { method: 'POST', body: { id: d.id, key: newKeys.portalKey } })).token;
         sessionStorage.setItem('partner', token);
@@ -99,7 +119,7 @@ async function load() {
       return b;
     })),
     ...PAGES[tab](d).filter(Boolean),
-    button('Sign out', signOut),
+    button('Sign out', sure({ title: 'Sign out?', text: 'You need your short name and portal key to come back.', yes: 'Sign out', no: 'Stay', danger: false, glyph: 'Account' }, signOut)),
   ]);
 }
 

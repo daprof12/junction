@@ -1,5 +1,5 @@
 // The desk's shared parts: tables, filters, side panels, confirmations and messages that something is done.
-import { $, button, el, empty, h2, menuRow, modal, p, row, skeleton } from '/common.js';
+import { $, button, el, empty, h2, menuRow, modal, p, row, skeleton, toast } from '/common.js';
 import { icon } from '/icons.js';
 
 const ZONE = { timeZone: 'Africa/Lagos' };
@@ -28,15 +28,7 @@ export const tick = (text, checked = false) => {
   return { box, node: el('label', { className: 'check' }, box, ` ${text}`) };
 };
 
-// A short note that something worked. It sits above an open pop-up.
-export function toast(text) {
-  document.querySelector('.toast')?.remove();
-  const node = el('div', { className: 'toast', role: 'status' }, icon('check'), text);
-  node.popover = 'manual';
-  document.body.append(node);
-  node.showPopover?.();
-  setTimeout(() => node.remove(), 4000);
-}
+export { toast };
 
 // ---- list or grid: one choice for the whole desk, kept on this computer ----
 export function viewSwitch() {
@@ -223,9 +215,9 @@ export const tableSection = (title, cols, rows, whenEmpty, { note, action } = {}
   note ? p(note, 'muted') : null, table(title, cols, rows, whenEmpty));
 
 // Headline numbers. One with onclick opens the page behind it.
-export const tiles = (list) => el('div', { className: 'tiles' }, ...list.map(({ label, value, icon: name, alert, onclick }) =>
+export const tiles = (list) => el('div', { className: 'tiles' }, ...list.map(({ label, value, sub, icon: name, alert, onclick }) =>
   el(onclick ? 'button' : 'div', { className: `tile ${alert ? 'alert' : ''}`, ...(onclick && { type: 'button', onclick }) },
-    name ? icon(name) : null, el('span', { className: 'muted', textContent: label }), el('strong', { textContent: String(value) }))));
+    name ? icon(name) : null, el('span', { className: 'muted', textContent: label }), el('strong', { textContent: String(value) }), sub ? el('small', { textContent: sub }) : null)));
 
 // ---- filters ----
 export const placeBoxes = () => ({ state: select('State', [['', 'All states']]), area: input('Area or street', { type: 'search', maxLength: 40, placeholder: 'e.g. Wuse 2' }) });
@@ -266,6 +258,7 @@ export function filterBar(run, boxes) {
   return {
     node, any,
     value: (key) => boxes[key].value.trim(),
+    set: (key, value) => { boxes[key].value = value; changed(); },
     query: (extra = {}) => new URLSearchParams([...all.map(([key, box]) => [key, box.value.trim()]), ...Object.entries(extra)].filter(([, v]) => v)).toString(),
     // The list of states arrives with the first answer.
     states: (list) => boxes.state.length > 1 || boxes.state.append(...list.map((name) => el('option', { value: name, textContent: name }))),

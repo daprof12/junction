@@ -5,7 +5,11 @@ import { readFile } from 'node:fs/promises';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { AppError, defaultTariff } from './domain.js';
+import { createBackups } from './backups.js';
+import { createReports } from './reports.js';
+import { Settings } from './settings.js';
+import { settingsRoutes } from './settings-routes.js';
+import { AppError, assertPoint, defaultTariff } from './domain.js';
 import { Platform } from './platform.js';
 import { Fleet } from './fleet.js';
 import { Campaigns } from './campaigns.js';
@@ -28,10 +32,13 @@ import { Ops } from './ops.js';
 import { Managed } from './managed.js';
 import { managedRoutes } from './managed-routes.js';
 import { describe, search } from './geo.js';
+import { Roads } from './roads.js';
+import { mapFiles, packWay } from './map-files.js';
 import { PartnerHub, sign } from './partners.js';
 import { Integrations } from './integrations.js';
 import { createMatching } from './matching.js';
 import { createNews } from './news.js';
+import { addressOf, createLimiter } from './limits.js';
 import { createOwnerReport } from './owner-report.js';
 import { areaOfPoint } from './regions.js';
 import { createMessaging } from './messaging.js';
@@ -51,12 +58,13 @@ import { PLACES, demoPartners, runBots, seedBots, seedCompany, seedRentPlan, DEM
 const WEB = new URL('../../web/', import.meta.url);
 const STATIC = {
   '/signup.js': ['signup.js', 'text/javascript'],
+  '/config.js': ['config.js', 'text/javascript'], '/ops-settings.js': ['ops-settings.js', 'text/javascript'], '/ops-reports.js': ['ops-reports.js', 'text/javascript'], '/ops-search.js': ['ops-search.js', 'text/javascript'],
   '/terms': ['terms.html', 'text/html'], '/terms.js': ['terms.js', 'text/javascript'],
   '/charts.js': ['charts.js', 'text/javascript'], '/plans.js': ['plans.js', 'text/javascript'],
   '/trips.js': ['trips.js', 'text/javascript'], '/earnings.js': ['earnings.js', 'text/javascript'], '/ops-signups.js': ['ops-signups.js', 'text/javascript'],
   '/ops-ui.js': ['ops-ui.js', 'text/javascript'], '/ops-safety.js': ['ops-safety.js', 'text/javascript'],
   '/connect.js': ['connect.js', 'text/javascript'],
-  '/car3d.js': ['car3d.js', 'text/javascript'],
+  '/car3d.js': ['car3d.js', 'text/javascript'], '/cargl.js': ['cargl.js', 'text/javascript'], '/livery.js': ['livery.js', 'text/javascript'], '/confirm.js': ['confirm.js', 'text/javascript'], '/gps.js': ['gps.js', 'text/javascript'],
   '/ops-team.js': ['ops-team.js', 'text/javascript'],
   '/wallet.js': ['wallet.js', 'text/javascript'],
   '/company-signup.js': ['company-signup.js', 'text/javascript'], '/company-core.js': ['company-core.js', 'text/javascript'],
@@ -68,11 +76,19 @@ const STATIC = {
   '/company': ['company.html', 'text/html'], '/admin': ['admin.html', 'text/html'],
   '/company.js': ['company.js', 'text/javascript'], '/admin.js': ['admin.js', 'text/javascript'],
   '/widgets.js': ['widgets.js', 'text/javascript'], '/care.js': ['care.js', 'text/javascript'], '/ops-care.js': ['ops-care.js', 'text/javascript'], '/handover.js': ['handover.js', 'text/javascript'],
-  '/map.js': ['map.js', 'text/javascript'],
+  '/map.js': ['map.js', 'text/javascript'], '/streets.js': ['streets.js', 'text/javascript'],
   '/car.js': ['car.js', 'text/javascript'],
   '/icons.js': ['icons.js', 'text/javascript'],
   '/design': ['design.html', 'text/html'],
+  '/install.js': ['install.js', 'text/javascript'], '/offline': ['offline.html', 'text/html'], '/offline.js': ['offline.js', 'text/javascript'],
+  '/icons/badge.png': ['icons/badge.png', 'image/png'],
+  ...Object.fromEntries(['rider', 'driver', 'company', 'admin'].flatMap((app) => [
+    [`/${app}.webmanifest`, [`${app}.webmanifest`, 'application/manifest+json']],
+    ...['192', '512', 'mask', 'apple'].map((size) => [`/icons/${app}-${size}.png`, [`icons/${app}-${size}.png`, 'image/png']]),
+  ])),
+  '/launch.js': ['launch.js', 'text/javascript'], '/welcome.js': ['welcome.js', 'text/javascript'],
   '/alert.js': ['alert.js', 'text/javascript'],
+  '/sounds.js': ['sounds.js', 'text/javascript'],
   '/call.js': ['call.js', 'text/javascript'],
   '/account.js': ['account.js', 'text/javascript'],
   '/profile.js': ['profile.js', 'text/javascript'],
@@ -141,7 +157,8 @@ export function createApp({
   documents = new Documents(platform), requireDocuments = true,
   sessionSecret = randomBytes(32), demoLogin = true, pool = createPool(platform, accounts, documents),
   hub = new PartnerHub(platform), managed = new Managed(platform, fleet), staff = new Staff(platform), wallet = new Wallet(platform, fleet, managed), paystack = null, publicUrl = '', messaging,
-  integrations = new Integrations(platform, fleet),
+  integrations = new Integrations(platform, fleet), saveNow = save, settings = new Settings(platform, { wallet, documents, accounts, staff }),
+  about = {}, backups = null,
 }) {
   staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? fleet.companies.get(id)?.phone ?? null;
   const matching = createMatching({ platform, fleet });
@@ -149,7 +166,8 @@ export function createApp({
   messaging ??= createMessaging({ platform, fleet, accounts, staff, managed });
   const signUps = createSignUps({ platform, fleet, documents, requireDocuments, accounts, managed, matching, messaging });
   const settling = createSettling({ platform, fleet, phoneOf: staff.phoneOf });
-  createNews({ platform, fleet, managed, staff, messaging, settling });
+  const calls = createCalls(platform, accounts);
+  createNews({ platform, fleet, managed, staff, messaging, settling, pool, calls });
   const owner = createOwnerReport({ platform, fleet, campaigns, managed });
   const vendorDesk = createVendorDesk(managed, fleet, platform);
   const users = createUsers({ platform, accounts, staff, documents, fleet, trips, wallet });
@@ -174,14 +192,27 @@ export function createApp({
   }
   const ops = new Ops(platform, fleet, documents, (role, id) => accounts.forSubject(role, id)?.phone ?? null, hub);
   hub.restore();
+  const reports = createReports({ platform, accounts, fleet });
   const signInLog = (action) => fleet.audit.push({ action, kind: 'operations desk', id: null, reason: '', at: platform.now() });
-  let adminFailures = [];
+  const now = () => platform.now();
+  // Counted for each address, so a stranger guessing keys cannot lock our own team out.
+  const guesses = createLimiter({ max: 10, windowMs: 600_000, now });
+  const codes = createLimiter({ max: 40, windowMs: 600_000, now, message: 'Too many codes requested. Wait 10 minutes.' });
+  // A sign-in with a key: wrong ones are counted.
+  const ways = createLimiter({ max: 900, windowMs: 60_000, now, message: 'Too many routes asked for. Wait a minute.' });
+  const guarded = (req, desk, signIn) => {
+    const key = `${desk}:${addressOf(req)}`;
+    guesses.check(key);
+    try {
+      return signIn();
+    } catch (e) {
+      if (e.status === 401) guesses.add(key);
+      throw e;
+    }
+  };
   function checkAdminKey(key) {
-    adminFailures = adminFailures.filter((t) => platform.now() - t < 600_000);
-    if (adminFailures.length >= 10) throw new AppError(429, 'too_many', 'Too many attempts, try again later');
     const member = adminKey && safeEqual(key ?? '', adminKey) ? OWNER : staff.signIn(key);
     if (!member) {
-      adminFailures.push(platform.now());
       signInLog('failed sign-in to');
       throw new AppError(401, 'unauthorised', 'Wrong access key');
     }
@@ -202,8 +233,9 @@ export function createApp({
     return tokenFor('admin', member === OWNER ? OWNER.id : `${member.id}~${member.version}`);
   };
 
+  // A suspended company may still ask for help and sign out.
   function companyMay(req, id) {
-    const s = req.method === 'POST' && !req.url.startsWith('/v1/tickets') && staff.suspension('company', id);
+    const s = req.method === 'POST' && !/^\/v1\/(tickets|session\/end)/.test(req.url) && staff.suspension('company', id);
     if (s) throw new AppError(403, 'suspended', `Your company is suspended: ${s.reason}. Contact support.`);
   }
 
@@ -212,6 +244,7 @@ export function createApp({
     if (!tag || !safeEqual(tag, mac(`${role}.${id}.${expires}`)) || Number(expires) < platform.now()) {
       throw new AppError(401, 'unauthorised', 'Sign in again');
     }
+    if (accounts.signedOut(`${role}.${id}`, tag, Number(expires) - SESSION_MS)) throw new AppError(401, 'unauthorised', 'Sign in again');
     if (role === 'staff') {
       // Looked up every time, so a removed staff member loses access immediately.
       const account = accounts.byId(id);
@@ -224,7 +257,7 @@ export function createApp({
     if (!roles.includes(role)) throw new AppError(403, 'forbidden', 'Wrong account type');
     if (role === 'admin') {
       const member = staff.session(...id.split('~'));
-      if (!member) throw new AppError(401, 'unauthorised', 'Sign in again');
+      if (!member || platform.now() - (Number(expires) - SESSION_MS) > settings.get('deskHours') * 3_600_000) throw new AppError(401, 'unauthorised', 'Sign in again');
       // A role that limits areas is read on every request, so edits apply at once.
       const areas = staff.areasOf(member);
       const area = areaFor(req.method, new URL(req.url, 'http://local').pathname);
@@ -242,6 +275,14 @@ export function createApp({
     return { role, id, staffRole: role === 'company' ? 'owner' : undefined, actor: role === 'company' ? 'owner' : undefined };
   }
 
+  // Ends this sign-in, or every one this person has, so a lost phone or a copied token is no use.
+  function endSession(req, everywhere) {
+    session(req, 'rider', 'driver', 'company', 'signup', 'partner', 'vendor', 'admin');
+    const [role, id, expires, tag] = req.headers.authorization.replace(/^Bearer /, '').split('.');
+    accounts.signOut(`${role}.${id}`, tag, Number(expires), everywhere);
+    return { ok: true };
+  }
+
   function verifySignature(req, path, raw) {
     const id = req.headers['x-partner-id'];
     const ts = Number(req.headers['x-timestamp']);
@@ -256,7 +297,6 @@ export function createApp({
   }
 
   // Adds who else is in the car to a shared ride.
-  const calls = createCalls(platform, accounts);
   const rideView = (order, role) => {
     const view = platform.view(order, role);
     if (order.shared && role === 'rider') view.pool = pool.riderView(order);
@@ -341,9 +381,15 @@ export function createApp({
     if (route0 === 'POST /v1/company/brand') {
       const who = session(req, 'company');
       if (who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can change the brand');
-      const color = JSON.parse((await readBody(req)) || '{}').color;
-      fleet.setBrand(who.id, { color: String(color) });
+      const { color, livery } = JSON.parse((await readBody(req)) || '{}');
+      fleet.setBrand(who.id, { color, livery });
       logStaff(req, path);
+      return { ok: true };
+    }
+    if (route0 === 'POST /v1/portal/brand/logo') {
+      const id = hub.signedIn(session(req, 'partner').id);
+      const item = documents.saveCarMedia(id, await readFileBody(req, 1024 * 1024), { photosOnly: true });
+      hub.setBrand(id, { logo: item });
       return { ok: true };
     }
     let upload;
@@ -406,7 +452,7 @@ export function createApp({
     const raw = req.method === 'POST' ? await readBody(req) : '';
     // Signed over the exact bytes, so it is handled before the body is read as JSON.
     if (req.method === 'POST' && path === '/v1/webhooks/paystack') {
-      return paystackWebhook({ raw, signature: req.headers['x-paystack-signature'], wallet, paystack, save });
+      return paystackWebhook({ raw, signature: req.headers['x-paystack-signature'], wallet, paystack, save: saveNow });
     }
     let body = {};
     if (raw) {
@@ -417,8 +463,14 @@ export function createApp({
     let m;
 
     if (route === 'GET /v1/places') return PLACES;
-    if (route === 'GET /v1/places/search') return search(query.get('q'));
-    if (route === 'GET /v1/places/at') return describe(Number(query.get('lat') ?? NaN), Number(query.get('lng') ?? NaN));
+    if (route === 'GET /v1/places/search') return search(query.get('q'), 7, platform.roads);
+    if (route === 'GET /v1/places/at') return describe(Number(query.get('lat') ?? NaN), Number(query.get('lng') ?? NaN), platform.roads);
+    // The way between two points by road, for drawing and for turn-by-turn directions. Nothing is kept.
+    if (route === 'POST /v1/route') {
+      ways.check(addressOf(req));
+      ways.add(addressOf(req));
+      return packWay(platform.way(assertPoint(body.from, 'from'), assertPoint(body.to, 'to')), body.from, body.to);
+    }
 
     // DEMO ONLY: no identity check. Production uses phone OTP and document review.
     if (route === 'POST /v1/sessions') {
@@ -431,12 +483,24 @@ export function createApp({
       throw new AppError(400, 'bad_role', 'role must be rider or driver');
     }
 
+    if (route === 'POST /v1/session/end') return endSession(req, body.everywhere === true);
+    // No company account without a checked phone number, except in the demo.
+    if (route === 'POST /v1/companies' && !demoLogin) throw new AppError(404, 'not_found', 'Not found');
+    if (route === 'POST /v1/auth/start') {
+      codes.check(addressOf(req));
+      codes.add(addressOf(req));
+    }
+
     platform.tick();
     pool.tick();
     fleet.tick();
     managed.tick();
 
     const trackCode = req.headers['x-track-code'];
+    // Checked before anything can book, alone or shared.
+    if (route === 'POST /v1/orders' || route === 'POST /v1/shared/request') {
+      if (accounts.incomplete(session(req, 'rider').id)) throw new AppError(409, 'profile_needed', 'Add your name and an emergency contact first');
+    }
     const together = await poolRoutes({ req, path, body, platform, pool, session, mac, safeEqual, trackCode });
     if (together !== undefined) {
       pool.tick();
@@ -450,12 +514,14 @@ export function createApp({
       if (req.actor) for (const entry of fleet.audit.slice(from)) entry.by ??= req.actor;
       return result;
     };
-    const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
+    const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save: saveNow, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
+    const set = await settingsRoutes({ req, path, query, body, session, settings, staff, paystack, platform, fleet, users, ops, reports, about, backups, save: saveNow, baseUrl: publicUrl || `http://${req.headers.host}` });
+    if (set !== undefined) return set;
     let mark = fleet.audit.length;
-    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling }));
+    const desk = await signed(mark, deskRoutes({ req, path, query, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling, settings }));
     if (desk !== undefined) return desk;
-    const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, settling, session, tokenFor }));
+    const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, settling, session, tokenFor, guarded }));
     if (team !== undefined) return team;
 
     const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES, messaging, safety });
@@ -472,22 +538,19 @@ export function createApp({
 
     if (path === '/v1/me/proposal' && req.method === 'POST') return matching.answer(session(req, 'driver').id, body);
 
-    const outside = await partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips });
+    const outside = await partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips, guarded });
     if (outside !== undefined) return outside;
 
     const own = await accountRoutes({ req, path, query, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin });
     if (own !== undefined) return own;
 
     mark = fleet.audit.length;
-    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling }));
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, guarded, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling, reports }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
     }
 
-    if (route === 'POST /v1/orders' || route === 'POST /v1/shared/request') {
-      if (accounts.incomplete(session(req, 'rider').id)) throw new AppError(409, 'profile_needed', 'Add your name and an emergency contact first');
-    }
     if (route === 'POST /v1/quotes') return platform.quote(session(req, 'rider').id, body);
     if (route === 'POST /v1/orders') {
       const { id } = session(req, 'rider');
@@ -525,7 +588,7 @@ export function createApp({
         }
         if (action === 'price' && who.role === 'rider') return platform.view(platform.raisePrice(who.id, orderId, body.offerKobo), 'rider');
         if (action === 'cancel') {
-          const result = who.role === 'rider' ? platform.riderCancel(who.id, orderId) : platform.driverCancel(who.id, orderId);
+          const result = who.role === 'rider' ? platform.riderCancel(who.id, orderId, body.reason) : platform.driverCancel(who.id, orderId, body.reason);
           pool.tick();
           return rideView(result, who.role);
         }
@@ -554,16 +617,28 @@ export function createApp({
 
   return createServer(async (req, res) => {
     const send = (status, type, data) => {
-      res.writeHead(status, { ...HEADERS, 'content-type': `${type}; charset=utf-8` });
+      res.writeHead(status, { ...HEADERS, 'content-type': type.startsWith('image/') ? type : `${type}; charset=utf-8` });
       res.end(data);
     };
     try {
       const url = new URL(req.url, 'http://local');
       const path = url.pathname;
+      // Later checks read req.url, so it must be the address we act on: "/v1/tickets/../company/plans" is not a ticket.
+      req.url = path + url.search;
       if (path === '/healthz') return send(200, 'application/json', '{"ok":true}');
       if (req.method === 'GET' && Object.hasOwn(STATIC, path)) {
         const [file, type] = STATIC[path];
         return send(200, type, await readFile(fileURLToPath(new URL(file, WEB))));
+      }
+      if (req.method === 'GET' && path.startsWith('/map/')) {
+        const file = platform.roads && mapFiles(platform.roads).get(path);
+        if (!file) throw new AppError(404, 'not_found', 'File not found');
+        // The streets are the same for everyone and rarely change, so phones keep them.
+        const head = { ...HEADERS, 'cache-control': 'public, max-age=604800', etag: file.etag, 'content-type': 'application/json; charset=utf-8', vary: 'accept-encoding' };
+        if (req.headers['if-none-match'] === file.etag) { res.writeHead(304, head); return res.end(); }
+        const small = /\bgzip\b/.test(req.headers['accept-encoding'] ?? '');
+        res.writeHead(200, { ...head, ...(small && { 'content-encoding': 'gzip' }) });
+        return res.end(small ? file.gzip : file.text);
       }
       let m;
       if (req.method === 'GET' && path === '/v1/me/avatar') {
@@ -600,7 +675,8 @@ export function createApp({
       // A company's logo is public: it is painted on its cars on every rider's map.
       if (req.method === 'GET' && (m = path.match(/^\/v1\/brands\/([\w-]+)\/logo$/))) {
         const company = fleet.companies.get(m[1]);
-        const logo = company?.status === 'VERIFIED' ? company.brand?.logo : null;
+        const partner = Object.hasOwn(platform.partners, m[1]) && !platform.partners[m[1]].suspended ? platform.partners[m[1]] : null;
+        const logo = (company?.status === 'VERIFIED' ? company : partner)?.brand?.logo;
         if (!logo) throw new AppError(404, 'not_found', 'File not found');
         res.writeHead(200, { ...HEADERS, 'content-type': logo.mime, 'content-disposition': 'attachment' });
         return res.end(documents.files.get(logo.id));
@@ -657,7 +733,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (demo && host === '127.0.0.1') {
     partners.testride = { name: 'TestRide (test partner)', secret: process.env.TESTRIDE_SECRET || 'testride-local-demo-secret', supplyBps: 500, demandBps: 500, webhookUrl: 'http://127.0.0.1:4200/hooks', fixedSecret: true };
   }
-  const platform = new Platform({ partners });
+  const platform = new Platform({ partners, roads: Roads.load() });
   const fleet = new Fleet(platform);
   const campaigns = new Campaigns(fleet);
   const accounts = new Accounts(() => platform.now());
@@ -677,7 +753,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   if (demo && secretKey && !secretKey.startsWith('sk_test_')) console.warn('Paystack is off: the demo only accepts a test key (sk_test_...).');
   const paystack = createPaystack({ secretKey: demo && !secretKey?.startsWith('sk_test_') ? '' : secretKey });
   const messaging = createMessaging({ platform, fleet, accounts, staff, managed });
-  const store = file ? createStore(file, { messaging, platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations }) : null;
+  const settings = new Settings(platform, { wallet, documents, accounts, staff });
+  const store = file ? createStore(file, { settings, messaging, platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations }) : null;
   const restored = store?.load() ?? false;
   // Prices saved before a vehicle type existed still need that type.
   platform.tariff.classes = { ...defaultTariff().classes, ...platform.tariff.classes };
@@ -692,9 +769,30 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   for (const d of platform.drivers.values()) if (demo && d.bot && !d.make) Object.assign(d, DEMO_LOOKS[d.plate]);
   // Two demo cars stand in for cars under our management.
   for (const d of platform.drivers.values()) if (demo && d.bot && ['ABJ-505-EV', 'ABJ-303-JN'].includes(d.plate)) d.care = true;
-  const save = () => store?.save();
+  // Saving takes longer as the records grow. It gets at most a tenth of our time, so changes are
+  // written together when it is slow. Money that is about to leave is always written first.
+  let saving = null;
+  let savedAt = 0;
+  let took = 0;
+  const saveNow = () => {
+    clearTimeout(saving);
+    saving = null;
+    const from = performance.now();
+    store?.save();
+    savedAt = performance.now();
+    took = savedAt - from;
+  };
+  const save = () => {
+    const wait = savedAt + took * 9 - performance.now();
+    if (wait <= 0) saveNow();
+    else saving ??= setTimeout(saveNow, wait);
+  };
   setInterval(save, 5000).unref();
-  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { save(); store?.close(); process.exit(0); });
+  const backups = store && createBackups(join(dirname(file), 'backups'), store);
+  const copyDaily = () => { try { backups?.daily(); } catch (e) { console.error('The daily copy of the database failed:', e.message); } };
+  copyDaily();
+  setInterval(copyDaily, 3_600_000).unref();
+  for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { saveNow(); store?.close(); process.exit(0); });
   const adminKey = process.env.ADMIN_KEY || randomBytes(9).toString('base64url');
   const notified = new Set();
   setInterval(() => {
@@ -709,9 +807,14 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }, 1000).unref();
   const port = Number(process.env.PORT) || 4173;
   // Local only by default: the demo login must not be reachable from a network.
-  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations, messaging, paystack, publicUrl: process.env.PUBLIC_URL, save, adminKey, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
+  createApp({ platform, fleet, campaigns, accounts, trips, documents, pool, hub, managed, staff, wallet, integrations, messaging, settings, backups, paystack, publicUrl: process.env.PUBLIC_URL, save, saveNow, adminKey, demoLogin: demo, about: {
+    demo, sms: false, relay: !!process.env.ICE_SERVERS, assistant: !!process.env.ANTHROPIC_API_KEY, secure: /^https:/.test(process.env.PUBLIC_URL ?? ''),
+    sessionSecret: !!process.env.SESSION_SECRET, documentKey: !!process.env.DOCUMENT_KEY, adminKey: !!process.env.ADMIN_KEY, database: !!store,
+  }, sessionSecret: process.env.SESSION_SECRET || randomBytes(32) }).listen(port, host, () => {
     console.log(`Junction on http://localhost:${port}${demo ? ' (demo drivers on)' : ''}`);
     console.log(paystack ? `Paystack is on (${paystack.test ? 'test' : 'LIVE'} key)` : 'Paystack is off: no PAYSTACK_SECRET_KEY');
+    if (!demo) console.log('Sign-in codes are not sent yet: no SMS provider is connected, so nobody can sign in with a phone number.');
+    if (!demo && !process.env.SESSION_SECRET) console.warn('SESSION_SECRET is not set: everyone is signed out each time the server restarts.');
     if (!process.env.ADMIN_KEY) console.log(`Admin key for this run: ${adminKey}`);
   });
 }

@@ -39,10 +39,10 @@ function addMoney(w, post, redraw) {
   let value = w.balanceKobo < 0 ? Math.ceil(-w.balanceKobo / 100) : '';
 
   function amountStep() {
-    const amount = input('Amount in naira', { type: 'number', min: 100, step: 100, value });
+    const amount = input('Amount in naira', { type: 'number', min: w.rules.topUpMinKobo / 100, step: 100, value });
     box.show('How much?', el('div', { className: 'quick' }, ...QUICK.map((n) => box.act(naira(n * 100), () => { amount.value = n; }, 'compact'))), amount,
       box.act('Continue', () => {
-        if (!(Number(amount.value) >= 100)) throw new Error('Enter at least ₦100');
+        if (!(toKobo(amount) >= w.rules.topUpMinKobo)) throw new Error(`Enter at least ${naira(w.rules.topUpMinKobo)}`);
         value = Number(amount.value);
         methodStep();
       }, 'primary'));
@@ -162,13 +162,13 @@ function withdraw(token, post, redraw, { setUp = false, changeBank = false } = {
   }
 
   function amountStep(w, typed = '') {
-    const amount = input('Amount in naira', { type: 'number', min: 100, step: 100, value: typed });
+    const amount = input('Amount in naira', { type: 'number', min: w.rules.withdrawMinKobo / 100, step: 100, value: typed });
     box.show('How much?', row('Available', naira(Math.max(0, w.availableKobo))), amount,
       box.act('Withdraw all', () => { amount.value = Math.max(0, w.availableKobo) / 100; }, 'link'),
       row(`${w.bank.bankName} ····${w.bank.last4}`, w.bank.accountName), box.act('Use a different account', () => bankStep(w), 'link'),
       box.act('Continue', () => {
         const value = toKobo(amount);
-        if (!(value >= 10_000)) throw new Error('Enter at least ₦100');
+        if (!(value >= w.rules.withdrawMinKobo)) throw new Error(`Enter at least ${naira(w.rules.withdrawMinKobo)}`);
         if (value > w.availableKobo) throw new Error('That is more than you can withdraw');
         confirmStep(w, value, amount.value);
       }, 'primary'));
@@ -252,7 +252,8 @@ export async function walletCard(token, redraw) {
   draw();
 
   return el('div', { className: 'wallet' }, el('div', {}, summary, w.canMove ? el('div', { className: 'heroactions' },
-    button('Add money', () => addMoney(w, post, redraw), 'primary'), button('Withdraw', () => withdraw(token, post, redraw))) : null),
+    w.rules.topUpOn ? button('Add money', () => addMoney(w, post, redraw), 'primary') : null, w.rules.withdrawOn ? button('Withdraw', () => withdraw(token, post, redraw)) : null) : null,
+    w.canMove && !w.rules.topUpOn ? p('Adding money is switched off right now.', 'muted') : null, w.canMove && !w.rules.withdrawOn ? p('Withdrawals are switched off right now. Your money is safe.', 'muted') : null),
     ...w.unfinished.map((u) => card(row('Payment not finished', naira(u.amountKobo)),
       button('Check payment', () => showResult(token, u.reference, redraw)))),
     el('div', {}, tabs, body));

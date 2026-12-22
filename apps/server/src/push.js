@@ -52,10 +52,13 @@ export function vapidHeader(endpoint, { publicKey, privateKey }, now) {
 }
 
 // Returns false when the browser has dropped the subscription, so it can be forgotten.
+// How long a message is worth delivering, in seconds. A ride request that arrives after its 15 seconds only misleads.
+const WORTH = { ride: 15, call: 40, trip: 3600, message: 3600, sos: 3600 };
+
 export async function sendPush(subscription, message, keys, now, send = fetch) {
   const res = await send(subscription.endpoint, {
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
-    headers: { authorization: vapidHeader(subscription.endpoint, keys, now), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: '86400' },
+    headers: { authorization: vapidHeader(subscription.endpoint, keys, now), 'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream', ttl: String(WORTH[message.type] ?? 86_400), urgency: WORTH[message.type] ? 'high' : 'normal' },
     body: encrypt(subscription, JSON.stringify(message)),
   });
   return res.status !== 404 && res.status !== 410;

@@ -10,7 +10,7 @@ npm run demo
 
 Open <http://localhost:4173>. Demo mode adds bot drivers, so the rider app works alone. To play both sides yourself, run `npm start`, open `/driver` and `/rider` in two tabs, sign up as a driver, approve yourself on `/admin`, then go online.
 
-Sign in with any phone number; the demo shows the 6-digit code on screen because no SMS is sent. Records are saved to an SQLite database, `data/junction.db`, and uploads to `data/uploads`. To start afresh, stop the server and delete the files starting `junction.db`; to back up, stop it and copy the `data` folder. Set `DATA_FILE` to an empty value to keep nothing. Records from an earlier `junction.json` are moved in on first start, and the old file is renamed to `junction.json.imported`; delete it once you are happy. Needs Node 22.13 or newer; no packages to install.
+Sign in with any phone number; the demo shows the 6-digit code on screen because no SMS is sent. Records are saved to an SQLite database, `data/junction.db`, and uploads to `data/uploads`. To start afresh, stop the server and delete the files starting `junction.db`; to back up, stop it and copy the `data` folder. The server also keeps a daily copy of the database for two weeks in `data/backups`. Set `DATA_FILE` to an empty value to keep nothing. Records from an earlier `junction.json` are moved in on first start, and the old file is renamed to `junction.json.imported`; delete it once you are happy. Needs Node 22.13 or newer; no packages to install.
 
 ```powershell
 npm test
@@ -21,7 +21,7 @@ npm test
 - `/service`: insurers and workshops. Operations issues their portal keys under Fleet. See [the fleet document](docs/11-fleet-platform.md), section 20.
 - `/partner`: a partner company's desk. With the demo running, `node apps/partner-demo/app.js` starts a test partner app on <http://localhost:4200>.
 - `/company`: register, add vehicles, publish work plans, approve drivers, record payments.
-- `/admin`: verify companies and drivers, handle SOS alerts and support. The admin key is printed in the server window, or set `ADMIN_KEY`.
+- `/admin`: verify companies and drivers, handle SOS alerts and support. The admin key is printed in the server window, or set `ADMIN_KEY`. Settings holds payments, trip rules, sign-ups, safety numbers, notices and a list of what is still missing before launch; Reports shows how the business is doing.
 - New drivers and companies upload documents (driver: Account; company: shown while waiting, then Settings). `/admin` approves each file before the person. Uploads are encrypted on disk with a key kept in `data/document.key`, or with `DOCUMENT_KEY` if you set it (keep it apart from the data). Without the key the files cannot be opened.
 - Shared rides: the rider picks **Share**; the driver ticks "Accept shared rides". To see two passengers, use a second browser or a private window.
 
@@ -39,7 +39,7 @@ $env:ANTHROPIC_API_KEY = "your-key"
 
 | Works in this prototype | Not built yet |
 |---|---|
-| Quotes across operators, bounded price offers | Native Android and iOS apps, real GPS and maps |
+| Quotes across operators, bounded price offers | Native Android and iOS apps |
 | Offer, accept, PIN start, complete, cancel | SMS delivery of sign-in codes, identity and document checks |
 | One-driver-one-job lock, offer timeout, EV range check | A database server that several copies of the app can share (records are in one local SQLite file) |
 | Commission split with 10% cap | Payments and payouts |
@@ -52,7 +52,7 @@ $env:ANTHROPIC_API_KEY = "your-key"
 | Bonus campaigns, vehicle requirements, raise price, package delivery with drop-off code | Recipient tracking, photo proof, multi-stop, driver counter-offers |
 | SOS on admin and company screens | A staffed response team, automatic SMS or push |
 | Company sign-up, review queues, vehicles, work plans, contracts, payment records, support desk | Real identity checks, money collection |
-| Animated, filterable live map and search-to-arrival tracking (demo drivers move), Google Maps navigation links | Real streets, routing, phone GPS and turn-by-turn |
+| Live map of Abuja's real streets, routes and times by road, the phone's own location, turn-by-turn directions with voice for drivers | Live traffic, cities other than Abuja, location while the driver app is closed |
 
 **No connection to Bolt, inDrive, Uber or ProTaxi exists.** Operators shown in the demo are fictional. See [the handshake document](docs/10-partner-handshake.md).
 

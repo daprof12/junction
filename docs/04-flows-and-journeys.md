@@ -88,7 +88,7 @@ The diagram above is the target. In the prototype the driver first chooses how t
 
 ### Cars on the map (implemented)
 
-Each car is drawn in three-quarter view. Its livery says who looks after it:
+Each car is a 3D model that turns with the road (`cargl.js`; browsers without WebGL get a flat drawing). The model name picks the shape: sedan, hatchback, SUV, pickup, van, truck, keke or motorbike. Its livery says who looks after it:
 
 | Car | Colour and mark on the map |
 |---|---|
@@ -96,7 +96,7 @@ Each car is drawn in three-quarter view. Its livery says who looks after it:
 | Fleet company or connected partner | The company's own colour, with its logo or initials |
 | Driver with their own car | The car's own colour, no mark |
 
-A company owner sets the colour and logo under Settings once the company is verified. In the demo, two demo cars stand in for managed cars.
+A company owner sets the colour, logo and style under Settings once the company is verified; a partner app does the same under **Your brand**. The styles are full colour, two tone, stripe and door badge. The preview turns when dragged. Branded cars also carry a roof sign and their number plate. In the demo, two demo cars stand in for managed cars.
 
 While a request waits, the driver’s phone rings and vibrates until they answer or the 15 seconds end. They can switch this off under **How you work**. The request shows the passenger’s first name and rating, or “New passenger” when no driver has rated them yet.
 
@@ -156,7 +156,7 @@ Built in the prototype:
 
 | Who | Screens |
 |---|---|
-| Rider | Phone and code, address search and movable pin (built-in list of Abuja places), home with live map, options, offer a price, searching, no driver, assigned, PIN, on trip, receipt, rating, trip history, trip detail and report, SOS, support, account, profile and saved places, delete account |
+| Rider | Phone and code, address search (streets, areas and landmarks, recent places, current location) and movable pin, home with live map, options, offer a price, searching, no driver, assigned, PIN, on trip, receipt, rating, trip history, trip detail and report, SOS, support, account, profile and saved places, delete account |
 | Driver | Phone and code, sign-up, document upload, review status, offline/online, offer, pickup, PIN, trip, completion, rating, trip history, earnings, work plans, bonuses, SOS, support, account, name and vehicle editing, delete account |
 | Company | Phone and code, registration, document upload, home, cars, drivers, applications, offers, bonuses, trips, earnings, wallet, Junction service, help and safety, settings, team and roles, activity log. See [company screens](11-fleet-platform.md) |
 | Shared ride | Rider: share tab, seat prices, co-passengers, car chat, not-on-the-list alert, trip link, follow-a-trip page. Driver: opt-in, add-passenger request, numbered stops, per-passenger PIN and drop-off |
@@ -164,7 +164,30 @@ Built in the prototype:
 | Partner | Sign-in, setup steps, keys, drivers, statement and CSV, messages |
 | Managed fleet | Owner: request and statement. Operations: Fleet tab. Insurer and workshop desk. Driver: My car |
 
-Not built: splash and language, permissions, wallet, help articles, phone number change, payouts, driver "connected sources" and settings, company live map, charging view.
+Launch screen and welcome (launch.js, welcome.js): the logo animation plays once each time the app is opened; someone new then sees four screens on the home page, or three on the passenger page. Open `/?welcome` to see them again.
+
+Install (install.js): passenger, driver, owner and operations are four apps, each with its own icon and web manifest. The offer is on the sign-in screen and under Account. Icons are drawn by `apps/web/icons/make.mjs`.
+
+## Asking before it is done (implemented)
+
+One pop-up (`confirm.js`) asks everywhere, on top of whatever is open. It names what will happen, shows the figures, and the safe answer has the focus. The browser's own yes-or-no box is not used anywhere, and a test keeps it that way.
+
+| Who | Asked before |
+|---|---|
+| Passenger | Booking (from, to, price, how it is paid), cancelling (with a reason and the exact fee now) |
+| Driver | Saying they have arrived or ending a trip when the phone is more than 400 m away, ending any trip (what to collect), cancelling (with a reason), applying for or giving back a car, saying money was sent |
+| Company | Giving a car to a driver, recording money received, marking a bonus paid, putting a car back on the road, replacing keys |
+| Insurer, workshop, partner app | Offers, issuing cover, settling, declining, new keys |
+| Operations | Every approval, every payment, balance corrections, prices, fees, commission, roles, reassigning a trip |
+| Everyone | Signing out, signing out everywhere, deleting the account, removing the photo |
+
+**SOS is different.** It counts down five seconds and then sends by itself. Someone in danger never has to press twice, and a press by mistake can be taken back.
+
+Cancel reasons, and how far from the drop-off a trip was ended, are shown to operations in the trip details. The other person is not shown the reason.
+
+After an action is saved, a short note says so. While there is no connection a thin bar says so and the app keeps trying.
+
+Not built: choice of language, permissions, wallet, help articles, phone number change, payouts, driver "connected sources" and settings, company live map, charging view.
 
 ## Shared ride flow (implemented)
 
@@ -205,7 +228,11 @@ Passengers can pay by wallet. The booking is refused if the free balance is too 
 
 On a wallet ride the driver is credited the fare less our commission and any company share, and the company is credited its share. On cash and transfer rides the driver keeps the fare and owes the commission. A changed rate applies to new trips and payments only.
 
-Finance can also set a debt limit for drivers and the bank account people pay into.
+Finance sets the debt limit for drivers, the bank account people pay into, the commission and the limits for adding and withdrawing money, under Settings, Payments.
+
+**Two people for large amounts:** when finance sets an amount under "Ask a second person from", every payout, confirmed payment, recorded payment and correction of that amount or more needs two different team members. Nothing moves on the first approval. A correction or payment that waits is not counted, and the person does not see it. Anyone may turn it down. The first approver cannot finish it, even if the setting is changed afterwards.
+
+**History:** Wallets, Money in and out lists what was decided, by whom, with a CSV download.
 
 This is a ledger of records only. Holding customer balances or moving money in Nigeria needs a licensed payment provider and legal advice. Without Paystack, the full account number is stored for finance to pay; it needs encrypting before real use.
 

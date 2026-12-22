@@ -32,6 +32,7 @@ export const RULES = {
   networkFeeBps: 300, // 3% when any partner is involved
   capBps: 1000, // platform + partner never exceed 10%
   radiiKm: [2, 4, 8],
+  maxTripKm: 100,
   offerMs: 15_000,
   searchMs: 120_000,
   quoteMs: 300_000,
@@ -83,9 +84,9 @@ export function fareFor(classId, km, minutes, surge = 1, rates = CLASSES[classId
   return Math.round(raw / 5000) * 5000; // nearest NGN 50
 }
 
-export function checkOffer(estimate, offer) {
-  const min = Math.ceil((estimate * RULES.offerMinPct) / 100);
-  const max = Math.floor((estimate * RULES.offerMaxPct) / 100);
+export function checkOffer(estimate, offer, rules = RULES) {
+  const min = Math.ceil((estimate * rules.offerMinPct) / 100);
+  const max = Math.floor((estimate * rules.offerMaxPct) / 100);
   if (!Number.isInteger(offer) || offer < min || offer > max) {
     throw new AppError(400, 'offer_out_of_range', `Offer must be between ${min} and ${max} kobo`);
   }

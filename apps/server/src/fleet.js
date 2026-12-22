@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto';
 import { termsVersion } from './work-terms.js';
 import { AppError, CLASSES, cleanList, fuelOf } from './domain.js';
-import { companyBrand } from './brands.js';
+import { brandChoice, companyBrand } from './brands.js';
 
 export const CAR_SIDES = ['front', 'back', 'left', 'right'];
 
@@ -192,10 +192,9 @@ export class Fleet {
   }
 
   // The livery a fleet company's cars wear on the map.
-  setBrand(companyId, { color, logo }) {
+  setBrand(companyId, { logo, ...look }) {
     const c = this.#verified(companyId);
-    if (color !== undefined && !/^#[0-9a-f]{6}$/i.test(color)) throw new AppError(400, 'bad_colour', 'Choose a colour');
-    c.brand = { ...c.brand, ...(color !== undefined && { color }), ...(logo !== undefined && { logo }) };
+    c.brand = { ...c.brand, ...brandChoice(look), ...(logo !== undefined && { logo }) };
     return c.brand;
   }
 
@@ -327,7 +326,7 @@ export class Fleet {
   // ---- vehicles and plans ----
   addVehicle(companyId, { plate, model, make, color, year, vehicleClass, ev, fuel, rangeKm, features }) {
     const owner = this.#carOwner(companyId);
-    if (!CLASSES[vehicleClass]) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
+    if (!Object.hasOwn(CLASSES, vehicleClass)) throw new AppError(400, 'bad_class', 'Unknown vehicle class');
     const power = fuelOf(fuel, ev);
     const vehicle = {
       id: randomUUID(), companyId, plate: text(plate, 'Plate', 12).toUpperCase(), model: text(model, 'Model', 40),
@@ -357,7 +356,7 @@ export class Fleet {
     this.#verified(companyId);
     if (!PLAN_TYPES.includes(type)) throw new AppError(400, 'bad_type', 'Unknown plan type');
     const recurring = ['drive_to_own', 'rent_to_drive', 'salary'].includes(type);
-    if (recurring && !PERIOD_MS[period]) throw new AppError(400, 'bad_period', 'Period must be day or week');
+    if (recurring && !Object.hasOwn(PERIOD_MS, period)) throw new AppError(400, 'bad_period', 'Period must be day or week');
     const bps = type === 'commission' ? commissionBps : 0;
     if (type === 'commission' && !(Number.isInteger(bps) && bps > 0 && bps <= MAX_COMMISSION_BPS)) {
       throw new AppError(400, 'bad_commission', 'Commission must be above 0% and at most 40%');

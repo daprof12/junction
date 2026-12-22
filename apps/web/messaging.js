@@ -1,6 +1,8 @@
 // Messages and notifications, shared by every screen: one composer, one conversation window, one inbox.
 import { api, button, card, el, h2, menu, menuRow, modal, p } from '/common.js';
+import { install, installed, isApple } from '/install.js';
 import { icon } from '/icons.js';
+import { alertOnce } from '/alert.js';
 
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
 
@@ -69,6 +71,8 @@ const supported = () => 'serviceWorker' in navigator && 'PushManager' in window 
 const current = async () => (await (await navigator.serviceWorker.getRegistration('/'))?.pushManager.getSubscription()) ?? null;
 
 export function pushSwitch(token) {
+  // An iPhone allows notifications only for an app on the home screen.
+  if (!supported() && isApple() && !installed()) return el('div', {}, p('On an iPhone, install Junction first. Then turn on notifications there.', 'muted'), button('How to install', install, 'compact'));
   if (!supported()) return p('This browser cannot show notifications.', 'muted');
   const note = el('p', { className: 'muted', role: 'status' });
   const toggle = button('Turn on notifications', async () => {
@@ -94,8 +98,13 @@ export function pushSwitch(token) {
   return el('div', {}, toggle, note);
 }
 
-// Signing out stops this device being told about that account.
-export async function pushOff(token) {
+// Signing out stops notifications here and ends the sign-in on our side, so a copy of it is no use.
+export async function endSession(token, everywhere = false) {
+  await pushOff(token);
+  await api('/v1/session/end', { method: 'POST', token, body: { everywhere } }).catch(() => {});
+}
+
+async function pushOff(token) {
   try {
     const sub = supported() && await current();
     if (!sub) return;
@@ -189,7 +198,13 @@ export function headerTools(token) {
   let notices = [];
   let seen = new Set(JSON.parse(localStorage.getItem(SEEN) ?? '[]'));
 
-  const count = async () => chat.show((await api('/v1/inbox', { token })).unread);
+  let unread = null;
+  const count = async () => {
+    const now = (await api('/v1/inbox', { token })).unread;
+    if (unread != null && now > unread) alertOnce('news');
+    unread = now;
+    chat.show(now);
+  };
   const refresh = () => count().catch(() => {});
   chat.node.onclick = () => openInbox(token, refresh);
   bell.node.onclick = () => {

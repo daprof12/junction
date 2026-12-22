@@ -1,4 +1,5 @@
 // The desk's Insurers and Workshops pages: onboarding, cars, activity, money and reports for each partner.
+import { sure } from '/confirm.js';
 import { api, button, el, empty, naira, p, row } from '/common.js';
 import { carRecordCard, downloadCsv, vendorForm } from '/widgets.js';
 import { badge, confirmed, day, facts, filterBar, footbar, headline, input, part, popup, secret, select, step, tabbed, table, tiles, toast, when, withReason, words } from '/ops-ui.js';
@@ -34,7 +35,7 @@ export async function vendorsScreen(token, kind, saved, may, actions) {
       !b.paidAt && may('money') ? step(sheet, 'Mark as paid', () => {
         const ref = input('Bank reference', { maxLength: 40, placeholder: '' });
         return [facts(['For', `${b.plate} · ${b.what}`], ['Pay them', naira(b.payableKobo)]), p('Send the money from your bank first.', 'muted'), ref,
-          footbar(button('Go back', sheet.pop), sheet.act('Mark as paid', () => run(`fleet/bills/${b.id}/pay`, { ref: ref.value }, 'Bill marked as paid'), 'primary'))];
+          footbar(button('Go back', sheet.pop), sheet.act('Mark as paid', sure(() => ({ title: 'Have you sent this money?', danger: false, glyph: 'Wallet', text: `${v.name} is told the bill is paid.`, facts: [['Amount', naira(b.payableKobo)], ['Reference', ref.value.trim() || 'Missing']], yes: 'Yes, it is sent', no: 'Not yet' }), () => run(`fleet/bills/${b.id}/pay`, { ref: ref.value }, 'Bill marked as paid')), 'primary'))];
       }, 'link') : null);
 
     return [headline(noun, badge(...STATUS[v.status])),
@@ -61,9 +62,9 @@ export async function vendorsScreen(token, kind, saved, may, actions) {
         ['Activity', [lines('What happened', v.activity.map((a) => row([words(a.action).replace(/ (for|of|to)$/, ''), a.detail].filter(Boolean).join(' · '), when(a.at))), 'Nothing yet.')]],
       ]),
       may('fleet') ? footbar(
-        v.status === 'SUSPENDED' ? sheet.act('Restore partner', () => status('resume', `${v.name} restored`)(), 'primary')
+        v.status === 'SUSPENDED' ? sheet.act('Restore partner', sure({ title: `Restore ${v.name}?`, danger: false, text: 'New work can be sent to them again.', yes: 'Restore' }, () => status('resume', `${v.name} restored`)()), 'primary')
           : withReason(sheet, 'Suspend', { note: 'No new cars or jobs are sent to them until you restore them.', reasons: ['Poor quality of work', 'Licence has expired', 'Billing under review'], yes: 'Suspend partner' }, status('suspend', `${v.name} suspended`)),
-        v.status === 'PENDING' ? sheet.act('Approve partner', () => status('approve', `${v.name} approved`)(), 'primary') : null) : null,
+        v.status === 'PENDING' ? sheet.act('Approve partner', sure({ title: `Approve ${v.name}?`, danger: false, text: 'You checked their licence and account. Cars and work can be sent to them.', yes: 'Approve' }, () => status('approve', `${v.name} approved`)()), 'primary') : null) : null,
     ];
   });
 

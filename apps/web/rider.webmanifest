@@ -1,0 +1,30 @@
+{
+  "id": "/rider",
+  "name": "Junction",
+  "short_name": "Junction",
+  "description": "Book a ride, share a seat or send a package.",
+  "lang": "en",
+  "start_url": "/rider",
+  "scope": "/rider",
+  "display": "standalone",
+  "background_color": "#0e1512",
+  "theme_color": "#0e1512",
+  "icons": [
+    {
+      "src": "/icons/rider-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/rider-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/rider-mask.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

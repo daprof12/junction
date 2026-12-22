@@ -11,7 +11,55 @@ export function el(tag, props = {}, ...children) {
 
 export const naira = (kobo) => '₦' + (kobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 });
 
-const OFFLINE = 'No connection. We will keep trying.';
+// A short note that something worked. It sits above an open pop-up.
+export function toast(text, mark = 'check') {
+  document.querySelector('.toast')?.remove();
+  const node = el('div', { className: 'toast', role: 'status' }, icon(mark), text);
+  node.popover = 'manual';
+  document.body.append(node);
+  node.showPopover?.();
+  setTimeout(() => { node.classList.add('leaving'); setTimeout(() => node.remove(), 200); }, 3600);
+}
+
+// What a person reads after something they did was saved. The desk words its own.
+const DONE = [
+  [/^\/v1\/me\/profile$/, 'Your details are saved'], [/^\/v1\/me\/places$/, 'Saved'], [/^\/v1\/me\/contact/, 'Emergency contact saved'],
+  [/^\/v1\/me\/vehicle$/, 'Your car is sent for checking'], [/^\/v1\/me\/avatar\/remove$/, 'Photo removed'],
+  [/\/rate$/, 'Thank you for rating'], [/\/price$/, 'Your new price is sent'], [/\/block$/, 'You will not share a ride again'], [/\/stranger$/, 'Our safety team has been told'],
+  [/^\/v1\/drivers\/me\/notice$/, (b) => (b.cancel ? 'You keep the car' : 'Your request is sent')], [/^\/v1\/drivers\/me\/contracts\/[^/]+\/paid$/, 'Sent. They check it and answer you'],
+  [/^\/v1\/drivers\/me\/applications\/[^/]+\/withdraw$/, 'Application withdrawn'], [/^\/v1\/plans\/[^/]+\/apply$/, 'Application sent'],
+  [/^\/v1\/drivers\/me\/car\/report$/, 'Reported to the owner'], [/\/disagree$/, 'Sent to Junction'], [/\/transfer$/, 'Papers recorded'],
+  [/^\/v1\/company\/staff$/, 'Added to your team'], [/^\/v1\/company\/staff\/[^/]+\/remove$/, 'Removed from your team'],
+  [/^\/v1\/company\/vehicles$/, 'Car added'], [/^\/v1\/company\/vehicles\/[^/]+\/(update|care)$/, 'Car details saved'], [/^\/v1\/company\/vehicles\/[^/]+\/retire$/, 'Car taken off your fleet'],
+  [/^\/v1\/company\/vehicles\/[^/]+\/media\/remove$/, 'Picture removed'], [/^\/v1\/company\/vehicles\/[^/]+\/off-road$/, (b) => (b.off ? 'Car taken off the road' : 'Car back on the road')],
+  [/^\/v1\/company\/faults\//, 'Your answer is sent'], [/^\/v1\/company\/applications\//, (b) => (b.approve ? 'Approved. The car is theirs to drive' : 'Your answer is sent')],
+  [/^\/v1\/company\/contracts\/[^/]+\/payments$/, (b) => (b.refuse ? 'Your answer is sent' : 'Payment recorded')], [/^\/v1\/company\/contracts\/[^/]+\/end$/, 'Contract ended'],
+  [/^\/v1\/company\/notes$/, 'Note saved'], [/^\/v1\/company\/plans$/, 'Offer published'], [/^\/v1\/company\/campaigns$/, 'Campaign started'], [/^\/v1\/company\/awards\//, 'Bonus marked as paid'],
+  [/^\/v1\/company\/managed$/, (b) => (b.end ? 'Your notice is sent' : 'Your request is sent')], [/^\/v1\/(company|portal)\/brand$/, 'Your brand is on the map'],
+  [/^\/v1\/(portal|company\/api)\/keys$/, 'New keys are ready'], [/\/resend$/, 'Sent again'], [/^\/v1\/tickets$/, 'Sent to our support team'],
+  [/^\/v1\/service\/(jobs|claims|policies)\//, 'Saved. Junction has been told'], [/^\/v1\/service\/profile$/, 'Your details are saved'],
+  [/^\/v1\/wallet\/topup$/, 'Sent. We check it and add it'], [/^\/v1\/wallet\/withdraw$/, 'Withdrawal requested'], [/^\/v1\/wallet\/cancel$/, 'Request cancelled'], [/^\/v1\/wallet\/bank$/, 'Bank account saved'], [/^\/v1\/wallet\/pin/, 'Your wallet PIN is set'],
+];
+const say = (path, body) => {
+  const note = DONE.find(([shape]) => shape.test(path))?.[1];
+  if (note) toast(typeof note === 'function' ? note(body ?? {}) : note);
+};
+
+// A thin bar while there is no connection, and a word when it is back.
+let lost = false;
+let misses = 0;
+function connection(ok, sure = false) {
+  misses = ok ? 0 : misses + 1;
+  if (!ok && !sure && misses < 2 && navigator.onLine) return; // one lost request is not a lost connection
+  if (ok !== lost || !globalThis.document?.body) return;
+  lost = !ok;
+  document.querySelector('.offline')?.remove();
+  if (lost) document.body.append(el('div', { className: 'offline', role: 'status', textContent: 'No connection. Trying again…' }));
+  else toast('You are connected again');
+}
+globalThis.addEventListener?.('offline', () => connection(false, true));
+
+const OFFLINE = 'No connection. Check your internet and try again.';
 globalThis.document?.addEventListener('click', (e) => { if (e.target.id === 'error') e.target.textContent = ''; });
 
 // The corner arrow goes back one step when the screen has one (marked data-back), else to the start page.
@@ -48,12 +96,16 @@ export async function api(path, { method = 'GET', body, token, headers = {} } = 
       body: body && JSON.stringify(body),
     });
   } catch {
-    throw new Error(OFFLINE);
+    connection(false);
+    // The bar already says it for what runs by itself; only something they pressed needs an error.
+    throw Object.assign(new Error(method === 'GET' ? '' : OFFLINE), { offline: true });
   }
-  // The connection is back.
+  connection(true);
   if ($('error')?.textContent === OFFLINE) $('error').textContent = '';
-  const data = await res.json();
+  const data = await res.json().catch(() => null);
+  if (!data) throw Object.assign(new Error('Something went wrong on our side. Try again in a moment.'), { status: res.status });
   if (!res.ok) throw Object.assign(new Error(data.error.message), { status: res.status });
+  if (method === 'POST') say(path, body);
   return data;
 }
 
@@ -83,6 +135,9 @@ export function render(key, build, screen = key.split(':')[0]) {
   const view = $('view');
   view.classList.remove('enter');
   view.replaceChildren(...build().filter(Boolean));
+  // The open tab is brought into view when the row is wider than the phone.
+  const open = view.querySelector('nav.tabs > [aria-current], nav.tabs > [aria-pressed="true"]');
+  if (open) open.parentElement.scrollLeft = open.offsetLeft - (open.parentElement.clientWidth - open.offsetWidth) / 2;
   if (screen !== shown) {
     shown = screen;
     void view.offsetWidth; // lets the animation start again
@@ -150,7 +205,12 @@ export function modal(title, onClose, { autofocus = true, className = '' } = {})
     body.scrollTop = top;
   };
   back.onclick = pop;
-  close.onclick = () => dialog.close();
+  // It leaves the way it came. Code that closes it does so at once.
+  const leave = () => {
+    dialog.classList.add('leaving');
+    setTimeout(() => dialog.close(), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 140);
+  };
+  close.onclick = leave;
   // Escape goes back one step before it closes the pop-up.
   dialog.addEventListener('cancel', (e) => {
     if (!steps.length) return;

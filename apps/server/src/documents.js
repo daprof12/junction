@@ -95,6 +95,8 @@ export class Documents {
     this.media = new Map(); // package photos and videos
     this.avatars = new Map(); // "role:id" -> profile photo, seen only by its owner
     this.recent = new Map(); // ownerId -> upload times
+    this.warnDays = WARN_DAYS;
+    this.alsoNeeded = new Set(); // "role:type" made compulsory from the desk
     const before = platform.blocker; // other checks stay in force
     platform.blocker = (driver) => before?.(driver) ?? this.expiredFor('driver', driver.id);
   }
@@ -248,6 +250,7 @@ export class Documents {
     if (!this.#applies(role, spec, id)) return false;
     // For a car our fleet team manages, the team holds its papers and insurance, not the driver.
     if (spec.required === 'vehicle') return !!this.platform.drivers.get(id)?.hasVehicle && !this.fleetHolds?.(id);
+    if (this.alsoNeeded.has(`${role}:${Object.keys(TYPES[role]).find((type) => TYPES[role][type] === spec)}`)) return role !== 'driver' || (!!this.platform.drivers.get(id)?.hasVehicle && !this.fleetHolds?.(id));
     return !!spec.required;
   }
 
@@ -267,7 +270,7 @@ export class Documents {
       return {
         type, label: spec.label, expires: !!spec.expires, required: this.#needs(role, spec, id),
         status: latest ? (days !== null && days <= 0 ? 'EXPIRED' : latest.status) : 'MISSING',
-        reason: latest?.reason ?? '', expiresAt: latest?.expiresAt ?? null, expiringSoon: days !== null && days > 0 && days <= WARN_DAYS,
+        reason: latest?.reason ?? '', expiresAt: latest?.expiresAt ?? null, expiringSoon: days !== null && days > 0 && days <= this.warnDays,
       };
     });
   }

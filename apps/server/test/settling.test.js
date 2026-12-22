@@ -53,6 +53,8 @@ async function world(t) {
   const hire = (c, d, extra = {}, handover) => fleet.decide(c.id, fleet.apply(d.id, plan(c, extra).id, true).id, { approve: true, vehicleId: car(c).id, handover });
   const inbox = async (who) => (await call(who, 'GET', '/v1/inbox')).data.messages.map((m) => m.text);
   const admin = (await post(null, '/v1/admin/session', { key: 'k' })).data.token;
+  // These tests move the clock by days, so the desk chooses to stay signed in for longer.
+  await post(admin, '/v1/admin/settings/security', { values: { deskHours: 720 }, reason: 'Long test' });
   return { clock, platform, fleet, managed, wallet, integrations, call, post, company, driver, plan, car, hire, inbox, admin };
 }
 

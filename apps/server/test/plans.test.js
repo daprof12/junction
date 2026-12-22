@@ -99,7 +99,7 @@ test('the earnings report adds up, by day and by hour', () => {
 test('wallet: the last 30 days leave out requests still waiting, and a new PIN needs the old one', () => {
   const { clock, platform, fleet } = world();
   const wallet = new Wallet(platform, fleet);
-  wallet.payment('rider', 'r1', { amountKobo: 500_000, ref: 'A1' }, 'Ada');
+  wallet.payment('rider', 'r1', { amountKobo: 500_000, ref: 'A1' }, { id: 'a', name: 'Ada' });
   wallet.topUp('rider', 'r1', { amountKobo: 900_000, ref: 'A2' });
   assert.deepEqual(wallet.statement('rider', 'r1').month, { inKobo: 500_000, outKobo: 0, kinds: { 'payment:in': 500_000 } });
   clock.t += 31 * DAY;

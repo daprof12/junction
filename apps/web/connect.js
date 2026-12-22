@@ -1,4 +1,5 @@
 // A company connects its own fleet software: an API key to call us, and an address we send changes to.
+import { ask } from '/confirm.js';
 import { api, button, el, p, row } from '/common.js';
 
 const when = (t) => (t ? new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' }) : 'never');
@@ -29,8 +30,8 @@ export function connectionScreen(token) {
         x.webhookUrl ? act('Send a test message', async () => { await post('/test'); await draw(); }) : null,
         ...x.messages.slice(0, 10).map((m) => el('div', {}, row(`${m.type} · ${when(m.at)}`, m.delivered ? 'delivered' : `waiting, ${m.tries} tries`),
           m.delivered ? null : act('Send again', async () => { await post(`/messages/${m.seq}/resend`); await draw(); }, 'link'))),
-        act('Replace the keys', async () => { if (window.confirm('The current API key and signing secret stop working at once. Replace them?')) await newKeys(); }),
-        act('Disconnect', async () => { if (window.confirm('Your system will lose access and waiting messages are discarded. Disconnect?')) { await post('/revoke'); await draw(); } }, 'danger'),
+        act('Replace the keys', async () => { if (await ask({ title: 'Replace the keys?', text: 'The current API key and signing secret stop working at once.', yes: 'Replace keys' })) await newKeys(); }),
+        act('Disconnect', async () => { if (await ask({ title: 'Disconnect your system?', text: 'It loses access now, and messages still waiting are thrown away.', yes: 'Disconnect' })) { await post('/revoke'); await draw(); } }, 'danger'),
       ] : [act('Create API key', newKeys, 'primary')]),
       p('Send the key as “Authorization: Bearer <key>”.', 'muted'), ...CALLS.map((c) => p(c, 'code')),
       p('Each message is signed: the x-signature header is HMAC-SHA256 of “timestamp.POST.path.body” using the signing secret.', 'muted'),

@@ -53,7 +53,7 @@ export async function signUpForm(token) {
   const carList = el('div');
   const detail = el('div');
   let agree = agreeTo('other', terms);
-  const livery = (car) => carPicture(car.vehicleClass, car.color, car.brand);
+  const livery = (car) => carPicture(car.vehicleClass, car.color, car.brand, car.model);
   const stageOf = (car) => el('div', {}, el('div', { className: 'carstage' }, livery(car)),
     p(`In ${car.brand.name} colours. Body colour: ${car.color}.`, 'muted'));
   function showCar() {
@@ -100,8 +100,9 @@ export async function signUpForm(token) {
   const make = makePicker();
   const model = el('input', { maxLength: 30, placeholder: 'e.g. Corolla' });
   const colour = colourPicker();
-  const draw = () => stage.replaceChildren(carPicture(chosen.type, colour.value));
+  const draw = () => stage.replaceChildren(carPicture(chosen.type, colour.value, null, model.value));
   colour.onchange = draw;
+  model.onchange = draw;
   const fleetPick = el('select', {}, ...[{ id: '', name: 'No fleet, I work for myself' }, ...fleets].map((x) => el('option', { value: x.id, textContent: x.name })));
   const range = el('input', { type: 'number', min: 0, placeholder: 'Leave empty for petrol or gas' });
   const extras = needChecks([], ['ev']);

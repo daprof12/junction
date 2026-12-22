@@ -1,17 +1,20 @@
 // The dashboard for car owners and companies: the frame around every page, Home, trips, our service, support and settings.
 // Cars, drivers, offers and earnings have files of their own. Every action opens a short pop-up;
 // the pages underneath show where things stand.
+import { ask, sure } from '/confirm.js';
 import { $, board, button, card, el, empty, h2, menu, menuRow, modal, naira, p, render, row, screenRow, skeleton, stats, backStep } from '/common.js';
+import { installMenu } from '/install.js';
+import { noticeBar } from '/config.js';
 import { icon } from '/icons.js';
 import { cameBack, walletCard } from '/wallet.js';
-import { car3dPicture } from '/car3d.js';
+import { brandEditor } from '/livery.js';
 import { signInCard } from '/account.js';
 import { addStaffForm, companyDetails, documentsCard, teamCard } from '/profile.js';
 import { connectionScreen } from '/connect.js';
-import { assistantPanel, downloadCsv, field, filePreview, ticketCard } from '/widgets.js';
+import { assistantPanel, downloadCsv, field, ticketCard } from '/widgets.js';
 import { TYPES, USAGES, nameOf, pick, signUpCompany } from '/company-signup.js';
 import { bar } from '/plans.js';
-import { documentNotices, headerTools, pushOff } from '/messaging.js';
+import { documentNotices, headerTools, endSession } from '/messaging.js';
 import { table } from '/ops-ui.js';
 import { CLAIM, JOB, carePhotos, lineRows, record, scheduleRows } from '/care.js';
 import { activeDrivers, app, badge, chips, count, day, get, go, heading, justStarted, liveCars, monthReport, need, nowDoing, pageHead, passing, refresh, runByUs, send, sendFile, todoList, when, words } from '/company-core.js';
@@ -24,8 +27,8 @@ if (cameBack) app.tab = 'Wallet';
 let tools = null; // messages and notifications in the header
 let side = { docs: [], managed: null }; // what the bell needs beyond the dashboard
 
-async function signOut() {
-  await pushOff(app.token);
+async function signOut(everywhere = false) {
+  await endSession(app.token, everywhere);
   tools?.stop();
   localStorage.removeItem('company');
   location.reload();
@@ -295,7 +298,7 @@ function service() {
     !a || ['REQUESTED', 'DECLINED', 'WITHDRAWN'].includes(a.status) ? card(h2('How it works'), todoList(steps.map(([title, hint, done]) => ({ title, hint, done })))) : null,
     a?.status === 'DECLINED' ? card(p(`We could not take your last request: ${a.reason}`, 'warn')) : null,
     a?.status === 'REQUESTED' ? card(h2('Your request is with our team'), p('We send you the terms next. Nothing starts until you accept them.', 'muted'),
-      app.can.owner ? button('Cancel my request', async () => { await answerTerms(false); await refresh(); }) : null) : null,
+      app.can.owner ? button('Cancel my request', sure({ title: 'Cancel your request?', text: 'Our team stops working on it. You can ask again at any time.', yes: 'Cancel it', no: 'Keep it' }, async () => { await answerTerms(false); await refresh(); })) : null) : null,
     a?.status === 'OFFERED' ? offerCard(a) : null,
     a?.endAsked && running ? p(`You asked to end this agreement on ${day(a.endAsked.at)}. Our team will contact you.`, 'warn') : null,
     a?.status === 'ENDED' ? p(`This agreement ended on ${day(a.endedAt)}: ${a.reason}`, 'warn') : null,
@@ -340,26 +343,14 @@ function support(d) {
 // How this company's cars look on the rider's map.
 function brandCard(company) {
   if (company.type === 'dealer' || company.type === 'private_owner') return card(h2('Brand on the map'), p('Your cars are looked after under the Junction brand, so riders see Junction colours.', 'muted'));
-  const colour = el('input', { type: 'color', value: company.brand?.color ?? '#1f5fbf' });
-  colour.setAttribute('aria-label', 'Brand colour');
-  const logo = el('input', { type: 'file', accept: 'image/png,image/jpeg' });
-  logo.setAttribute('aria-label', 'Logo');
-  const initials = company.name.split(/\s+/).slice(0, 2).map((w) => w[0]).join('').toUpperCase();
-  const stage = el('div', { className: 'carstage' });
-  let picture = company.brand?.logo ? `/v1/brands/${company.id}/logo?v=${company.brand.logo.id}` : undefined;
-  const draw = () => stage.replaceChildren(car3dPicture({ vehicleClass: 'economy', brand: { name: company.name, color: colour.value, letters: initials, logo: picture } }));
-  colour.oninput = draw;
-  draw();
-  return card(h2('Brand on the map'), p('Riders see your cars in this colour with your logo. Use a square logo you own, up to 1 MB.', 'muted'), stage,
-    ...(app.can.owner ? [el('p', { className: 'muted', textContent: 'Colour' }), colour, el('p', { className: 'muted', textContent: 'Logo' }), logo, filePreview(logo, { label: 'Logo' }),
-      button('Save brand', async () => {
-        await send('/v1/company/brand', { color: colour.value });
-        if (logo.files[0]) {
-          await sendFile('/v1/company/brand/logo', logo.files[0]);
-          picture = URL.createObjectURL(logo.files[0]);
-          draw();
-        }
-      }, 'primary')] : [p('Only the owner can change this.', 'muted')]));
+  return brandEditor({
+    name: company.name, brand: company.brand, readOnly: !app.can.owner,
+    logo: company.brand?.logo ? `/v1/brands/${company.id}/logo?v=${company.brand.logo.id}` : undefined,
+    async save({ color, livery, logo }) {
+      if (logo) await sendFile('/v1/company/brand/logo', logo);
+      await send('/v1/company/brand', { color, livery });
+    },
+  });
 }
 
 function settings(d) {
@@ -372,7 +363,7 @@ function settings(d) {
       screenRow({ icon: 'inApp', label: 'Team and activity', hint: 'Who can sign in, and what they did', build: () => teamCard(app.token) }),
       app.can.owner ? screenRow({ icon: 'Account', label: 'Add a staff member', hint: 'Give someone their own sign-in', build: () => addStaffForm(app.token, () => document.querySelector('dialog.modal')?.close()) }) : null,
       app.can.owner ? screenRow({ icon: 'doc', label: 'System connection', hint: 'API key and webhooks for your fleet software', build: () => connectionScreen(app.token) }) : null),
-    documentsCard(app.token, app.can.edit), button('Sign out', signOut));
+    installMenu(), documentsCard(app.token, app.can.edit), button('Sign out', sure(SIGN_OUT, () => signOut())), button('Sign out of all devices', sure(SIGN_OUT_ALL, () => signOut(true)), 'link'));
   return [kept.Settings];
 }
 
@@ -401,7 +392,7 @@ function waiting(d, docs) {
     return [waitingDocs,
       heading(`Your cars (${list.length})`, app.can.edit && c.status === 'PENDING' ? button('Add a car', addCar) : null),
       list.length ? carBoard(d) : empty('No cars added yet.'),
-      button('Sign out', signOut)];
+      button('Sign out', () => signOut())];
   }
 }
 
@@ -504,6 +495,7 @@ $('error').textContent = sessionStorage.getItem('signupNote') ?? '';
 sessionStorage.removeItem('signupNote');
 if (app.token) {
   tools = headerTools(app.token);
+  noticeBar('company');
   document.querySelector('.appbar').append(tools.node);
   loadSide();
   setInterval(loadSide, 60_000);

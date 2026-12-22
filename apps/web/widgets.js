@@ -1,6 +1,8 @@
 // Shared panels: navigation link, SOS, support desk, help assistant.
 // They live outside #view so screen refreshes do not wipe what someone is typing.
+import { icon } from '/icons.js';
 import { $, api, button, card, el, h2, naira, p, row, menu, modal, screenRow } from '/common.js';
+import { config, contactLinks, dial, emergencyCall } from '/config.js';
 import { SIDE_NAMES } from '/car.js';
 
 export const field = (id, label, input) => [el('label', { htmlFor: id, textContent: label }), Object.assign(input, { id })];
@@ -18,21 +20,57 @@ const position = () => new Promise((done) => {
   );
 });
 
+// A pressed SOS goes out by itself after a few seconds, so nobody in danger has to press twice.
+// The pause is only there to take back a press by mistake.
+const SOS_WAIT = 5;
+const countdown = () => new Promise((done) => {
+  let left = SOS_WAIT;
+  let sent = true;
+  const number = el('strong', { textContent: String(left) });
+  const ring = el('div', { className: 'soscount' }, number);
+  const now = el('button', { type: 'button', className: 'sos', textContent: 'Send now' });
+  const stop = el('button', { type: 'button', textContent: 'I pressed it by mistake' });
+  const box = el('dialog', { className: 'ask sosask' }, ring, el('h2', { textContent: 'Sending SOS' }),
+    el('p', { className: 'muted', textContent: 'Our safety team gets your trip, your car and where you are.' }), now, stop, emergencyCall());
+  box.setAttribute('aria-label', 'Sending SOS');
+  const tick = setInterval(() => {
+    left -= 1;
+    number.textContent = String(Math.max(left, 0));
+    navigator.vibrate?.(60);
+    if (left <= 0) box.close();
+  }, 1000);
+  now.onclick = () => box.close();
+  stop.onclick = () => { sent = false; box.close(); };
+  box.addEventListener('cancel', (e) => e.preventDefault()); // only the button stops it
+  box.addEventListener('close', () => { clearInterval(tick); box.remove(); done(sent); });
+  document.body.append(box);
+  box.showModal();
+  now.focus();
+  navigator.vibrate?.([80, 60, 80]);
+});
+
 // The alert goes first. The phone may stop to ask about location, so that follows when it is known.
 export async function raiseSos(token, orderId) {
+  const where = position(); // asked for while the seconds count down
+  if (!(await countdown())) return;
   const send = (location) => api(orderId ? `/v1/orders/${orderId}/sos` : '/v1/sos', { method: 'POST', token, body: { location } });
   const sheet = modal('Getting help', null, { autofocus: false });
   const note = el('p', { role: 'status', textContent: 'Sending your alert…' });
-  sheet.show('Getting help', note, el('a', { className: 'button sos', href: 'tel:112', textContent: 'Call 112' }), button('Close', sheet.close));
+  const mark = el('span', { className: 'askmark sending' }, icon('alert'));
+  sheet.show('Getting help', mark, note, emergencyCall('sos'),
+    config.safetyPhone ? el('a', { className: 'button', href: dial(config.safetyPhone), textContent: 'Call our safety team' }) : null, button('Close', sheet.close));
   try {
     await send(null);
   } catch {
     note.className = 'warn';
-    note.textContent = 'Your alert was NOT sent. Call 112 now, or close this and press SOS again.';
+    note.textContent = `Your alert was NOT sent. Call ${config.emergency} now, or close this and press SOS again.`;
     return;
   }
-  note.textContent = 'Our safety team has your alert and your trip details. In danger now? Call 112.';
-  const spot = await position();
+  mark.className = 'askmark sent';
+  mark.replaceChildren(icon('check'));
+  navigator.vibrate?.(200);
+  note.textContent = `Our safety team has your alert and your trip details. In danger now? Call ${config.emergency}.`;
+  const spot = await where;
   if (spot) await send(spot).catch(() => {});
 }
 
@@ -90,7 +128,7 @@ export function supportPanel(token) {
     const tickets = await api('/v1/tickets', { token: token() });
     list.replaceChildren(...tickets.map((t) => ticketCard(t, token, load, false)));
   };
-  const node = el('div', {},
+  const node = el('div', {}, contactLinks(),
     ...field('subject', 'Subject', subject), ...field('message', 'What happened?', message),
     button('Send', async () => {
       await api('/v1/tickets', { method: 'POST', token: token(), body: { subject: subject.value, message: message.value } });

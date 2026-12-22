@@ -1,5 +1,6 @@
 // Operations: live view, audit log, prices and partners. Changes are logged with a reason.
 import { AppError, CLASSES, RULES, minutesFor } from './domain.js';
+import { kindOf } from './reports.js';
 import { STATES, areaOfPoint, stateOfPoint } from './regions.js';
 
 const ACTIVE = ['SEARCHING', 'ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
@@ -73,7 +74,7 @@ export class Ops {
       const d = this.platform.drivers.get(o.driverId);
       const stateMin = ago(o.events.findLast((e) => e.type === o.state)?.at ?? o.createdAt);
       return {
-        id: o.id, state: o.state, mode: o.mode, shared: !!o.shared, from: o.pickup.label || 'Pickup', to: o.dropoff.label || 'Drop-off',
+        id: o.id, state: o.state, type: kindOf(o), vehicleClass: o.vehicleClass, from: o.pickup.label || 'Pickup', to: o.dropoff.label || 'Drop-off',
         fareKobo: o.fareKobo, ageMin: ago(o.createdAt), stateMin, flag: this.#flag(o, stateMin),
         pickup: o.pickup, dropoff: o.dropoff, driverRef: d?.mapRef ?? null,
         region: stateOfPoint(o.pickup), area: `${areaOfPoint(o.pickup)} ${areaOfPoint(o.dropoff)}`,
@@ -83,19 +84,20 @@ export class Ops {
     }).sort((a, b) => !!b.flag - !!a.flag || b.ageMin - a.ageMin);
     const drivers = [...this.platform.drivers.values()].filter((d) => d.online && d.location).map((d) => ({
       ...this.platform.mapCar(d), name: d.name, plate: d.plate, busy: !!d.lock,
+      // The kinds of trip this driver takes.
+      takes: [CLASSES[d.vehicleClass].modes.includes('ride') && 'ride', d.shared && 'shared', d.deliveries && 'delivery'].filter(Boolean),
       // Dispatch sees where the car is, not the rounded position a passenger gets.
       lat: d.location.lat, lng: d.location.lng,
       region: stateOfPoint(d.location), area: areaOfPoint(d.location),
     }));
     const today = orders.filter((o) => day(o.completedAt ?? o.createdAt) === day(now));
-    const done = today.filter((o) => o.state === 'COMPLETED' && o.split && !o.test);
     return {
       counts: {
         online: drivers.length, free: drivers.filter((d) => !d.busy).length,
         searching: trips.filter((t) => t.state === 'SEARCHING').length, underway: trips.filter((t) => t.state !== 'SEARCHING').length,
+        waitMin: Math.max(0, ...trips.filter((t) => t.state === 'SEARCHING').map((t) => t.stateMin)), flagged: trips.filter((t) => t.flag).length,
         alerts: this.platform.incidents.filter((i) => i.status !== 'RESOLVED').length,
-        completedToday: done.length, noDriverToday: today.filter((o) => o.state === 'NO_DRIVER').length,
-        faresTodayKobo: done.reduce((n, o) => n + o.fareKobo, 0), feesTodayKobo: done.reduce((n, o) => n + o.split.platform, 0),
+        noDriverToday: today.filter((o) => o.state === 'NO_DRIVER').length,
       },
       trips, drivers, states: STATES,
     };
@@ -108,7 +110,7 @@ export class Ops {
     const all = [...this.platform.orders.values()].map((o) => {
       const d = this.platform.drivers.get(o.driverId);
       return {
-        id: o.id, ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.shared ? 'shared' : o.mode,
+        id: o.id, ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: kindOf(o),
         from: o.pickup.label || 'Pickup', to: o.dropoff.label || 'Drop-off', fareKobo: o.fareKobo,
         driverName: d?.name ?? '', plate: d?.plate ?? '', region: stateOfPoint(o.pickup),
         areas: [o.pickup.label, o.dropoff.label, areaOfPoint(o.pickup), areaOfPoint(o.dropoff)].join(' ').toLowerCase(),
@@ -136,12 +138,12 @@ export class Ops {
     return {
       id: o.id, ref: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, completedAt: o.completedAt ?? null, state: o.state,
       mode: o.shared ? 'shared' : o.mode, vehicleClass: o.vehicleClass, pickup: o.pickup, dropoff: o.dropoff, region: stateOfPoint(o.pickup),
-      km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo, cancelFeeKobo: o.cancelFeeKobo ?? 0, payment: o.payment,
+      km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo, cancelFeeKobo: o.cancelFeeKobo ?? 0, payment: o.payment, cancelReasons: o.cancelReasons ?? [], endedAwayKm: o.endedAwayKm ?? null,
       split: o.split ?? null, parcel: o.parcel ? { description: o.parcel.description, weightKg: o.parcel.weightKg } : null,
-      driver: d ? { ref: d.mapRef, name: d.name, plate: d.plate, vehicleClass: d.vehicleClass, color: d.color, phone: this.phoneOf('driver', d.id),
+      driver: d ? { id: d.id, ref: d.mapRef, name: d.name, plate: d.plate, vehicleClass: d.vehicleClass, color: d.color, phone: this.phoneOf('driver', d.id),
         // The position only means something while the trip is running.
         ...(ACTIVE.includes(o.state) && d.location && { lat: d.location.lat, lng: d.location.lng }) } : null,
-      riderPhone: o.riderId ? this.phoneOf('rider', o.riderId) : null,
+      riderId: o.riderId && this.phoneOf('rider', o.riderId) ? o.riderId : null, riderPhone: o.riderId ? this.phoneOf('rider', o.riderId) : null,
       timeline: o.events.map((e) => ({ type: e.type, at: e.at })),
     };
   }

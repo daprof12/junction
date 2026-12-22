@@ -2,9 +2,14 @@
 import { api, button, el, naira, p, skeleton } from '/common.js';
 import { createMap } from '/map.js';
 import { mapsLink } from '/widgets.js';
+import { config } from '/config.js';
 import { icon } from '/icons.js';
 import { ago, badge, between, dateBoxes, facts, filterBar, footbar, headline, input, part, popup, select, tabbed, table, tiles, toast, when, words } from '/ops-ui.js';
 import { sendMessageButton } from '/messaging.js';
+
+// The police contact from the settings, given to our own team at sign-in.
+let police = {};
+export const setPolice = (contact) => { police = contact ?? {}; };
 
 const STATUS = { OPEN: ['Needs an answer', 'bad'], ACKNOWLEDGED: ['Being handled', 'pending'], RESOLVED: ['Closed', 'approved'] };
 const sosBadge = (s) => badge(...STATUS[s]);
@@ -118,7 +123,8 @@ export function openSos(token, id, may, changed = () => {}) {
     ] : [p('This SOS was not raised on a trip.', 'muted')]);
 
     // Ways to get the report to an officer. Each works on its own.
-    const reportTools = () => el('div', { className: 'actions' }, call('112', '112', 'Call 112'),
+    const reportTools = () => el('div', { className: 'actions' }, call(config.emergency, config.emergency, `Call ${config.emergency}`),
+      call(police.phone, police.name || 'police contact', `Call ${police.name || 'our police contact'}`),
       button('Copy report', async () => { await navigator.clipboard.writeText(x.report); toast('Report copied'); }),
       navigator.share ? button('Share report', () => navigator.share({ title: 'Junction SOS report', text: x.report }).catch(() => {})) : null,
       button('Download report', () => el('a', { href: URL.createObjectURL(new Blob([x.report], { type: 'text/plain' })), download: `Junction SOS ${x.id.slice(0, 8).toUpperCase()}.txt` }).click()));
@@ -136,7 +142,7 @@ export function openSos(token, id, may, changed = () => {}) {
 
     const forward = () => sheet.act(x.police.length ? 'Add police update' : 'Forward to police', () => {
       const boxes = { station: input('Station or control room', { maxLength: 80 }), officer: input('Officer’s name and rank', { maxLength: 80 }), phone: input('Officer’s phone', { type: 'tel', maxLength: 20 }), caseNo: input('Case number', { maxLength: 40 }), note: input('Note', { maxLength: 500 }) };
-      sheet.push('Forward to police', p('1. Call 112 or the station and give them the report. Junction cannot send it to the police by itself.'), reportTools(), el('details', {}, el('summary', { textContent: 'Read the report' }), reportBox()),
+      sheet.push('Forward to police', p(`1. Call ${config.emergency} or the station and give them the report. Junction cannot send it to the police by itself.`), reportTools(), el('details', {}, el('summary', { textContent: 'Read the report' }), reportBox()),
         p('2. Record who took it.'), ...Object.values(boxes),
         footbar(button('Go back', sheet.pop), sheet.act('Save handover', async () => {
           if (!boxes.station.value.trim()) boxes.station.focus();

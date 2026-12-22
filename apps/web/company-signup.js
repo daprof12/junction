@@ -116,7 +116,7 @@ export function signUpCompany(token) {
     const box = el('div');
     const draw = () => box.replaceChildren(h2('Your cars'),
       p(own() ? 'Add each car you want to put to work, up to 5.' : 'Add at least one now. You can add the rest from your dashboard.', 'muted'),
-      ...chosen.cars.map((car, i) => el('div', { className: 'carline' }, carPicture(car.vehicleClass, car.color),
+      ...chosen.cars.map((car, i) => el('div', { className: 'carline' }, carPicture(car.vehicleClass, car.color, null, car.model),
         el('span', { className: 'cartext' }, el('strong', { textContent: carTitle(car) }), el('span', { className: 'muted', textContent: `${car.plate} · ${CLASS_NAMES[car.vehicleClass]} · ${FUEL_NAMES[car.fuel].split(' ')[0]}` })),
         button('Remove', () => {
           chosen.cars.splice(i, 1);

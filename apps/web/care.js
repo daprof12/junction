@@ -2,6 +2,7 @@
 // insurer or workshop read the same records, so the words for each step live here.
 import { api, button, card, el, h2, menu, menuRow, modal, naira, p, row } from '/common.js';
 import { choices, field } from '/widgets.js';
+import { emergencyCall } from '/config.js';
 import { photoBox, photoOf } from '/handover.js';
 
 const ZONE = { timeZone: 'Africa/Lagos' };
@@ -80,7 +81,7 @@ export function accidentForm(token, car, onClose) {
         }, 'primary'));
       }, 'primary'));
   };
-  box.show('Is everyone safe?', p('Stop, switch on your hazard lights and move people away from traffic.'), el('a', { className: 'button danger', href: 'tel:112', textContent: 'Call 112' }),
+  box.show('Is everyone safe?', p('Stop, switch on your hazard lights and move people away from traffic.'), emergencyCall('danger'),
     ...field('ahurt', 'Is anyone hurt?', hurt), box.act('Continue', facts, 'primary'));
 }
 

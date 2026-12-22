@@ -1,5 +1,7 @@
 // Phone sign-in, bottom navigation, ratings and account.
+import { ask, sure } from '/confirm.js';
 import { $, api, button, card, el, h2, modal, p, submitOnEnter, backStep, skeleton } from '/common.js';
+import { installLink } from '/install.js';
 import { removable } from '/widgets.js';
 import { icon } from '/icons.js';
 import { walletCard } from '/wallet.js';
@@ -41,7 +43,7 @@ export function signInCard(role, onDone) {
     code.focus();
   };
   askPhone();
-  return submitOnEnter(box);
+  return el('div', {}, submitOnEnter(box), installLink());
 }
 
 export function bottomNav(tabs, onPick) {
@@ -143,6 +145,7 @@ export async function avatarButton(token, name, { note = 'Only you see this phot
     };
     box.show('Your photo', holder, p(note, 'muted'), file, save,
       url ? box.act('Remove photo', async () => {
+        if (!(await ask({ title: 'Remove your photo?', text: 'Your initial is shown instead.', yes: 'Remove photo' }))) return;
         await send('/v1/me/avatar/remove');
         box.close();
       }, 'danger') : null);
@@ -151,10 +154,13 @@ export async function avatarButton(token, name, { note = 'Only you see this phot
   return node;
 }
 
+export const SIGN_OUT = { title: 'Sign out?', text: 'You need your phone number and a code to sign in again.', yes: 'Sign out', no: 'Stay signed in', danger: false, glyph: 'Account' };
+export const SIGN_OUT_ALL = { title: 'Sign out everywhere?', text: 'Every phone and computer using this account is signed out, this one too.', yes: 'Sign out everywhere' };
+
 export async function accountPage(box, token, signOut, extra = []) {
   await fill(box, async () => {
     const me = await api('/v1/me', { token });
     return [card(el('div', { className: 'profilehead' }, await avatarButton(token, me.name),
-      el('div', {}, h2(me.name || 'Your account'), p(me.phone ?? 'Signed in without a phone number (demo)', 'muted')))), ...extra, button('Sign out', signOut)];
+      el('div', {}, h2(me.name || 'Your account'), p(me.phone ?? 'Signed in without a phone number (demo)', 'muted')))), ...extra, button('Sign out', sure(SIGN_OUT, () => signOut())), button('Sign out of all devices', sure(SIGN_OUT_ALL, () => signOut(true)), 'link')];
   });
 }

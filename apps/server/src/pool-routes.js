@@ -34,10 +34,13 @@ export async function poolRoutes({ req, path, body, platform, pool, session, mac
     const order = platform.order(id);
     const d = order.driverId ? platform.drivers.get(order.driverId) : null;
     const live = LIVE.includes(order.state);
+    const seen = live ? platform.view(order, 'rider') : null;
+    const point = ({ lat, lng }) => ({ lat, lng });
     // Enough to raise the alarm; no phone numbers, and no position once the trip ends.
     return {
-      state: order.state, from: order.pickup.label, to: order.dropoff.label,
-      driver: d && live ? { name: d.name.split(' ')[0], plate: d.plate, vehicleClass: d.vehicleClass, make: d.make, model: d.model, color: d.color } : null,
+      state: order.state, from: order.pickup.label, to: order.dropoff.label, etaMin: seen?.etaMin, distanceKm: seen?.distanceKm,
+      ...(live && { pickup: point(order.pickup), dropoff: point(order.dropoff) }), endedAt: live || order.state === 'SEARCHING' ? null : order.events.at(-1).at,
+      driver: d && live ? { name: d.name.split(' ')[0], plate: d.plate, vehicleClass: d.vehicleClass, make: d.make, model: d.model, color: d.color, brand: seen.driver?.brand ?? null } : null,
       position: d && live && order.state !== 'SEARCHING' ? { lat: d.location.lat, lng: d.location.lng } : null,
     };
   }

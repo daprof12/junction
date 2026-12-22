@@ -44,7 +44,7 @@ Concurrency: `UPDATE orders SET ... WHERE id=? AND version=?`. Zero rows means s
 | POST /v1/partner/drivers | partner | Register or update supply |
 | GET /v1/partner/orders/:id | partner | Status |
 
-The prototype signs a session token per rider and driver at `POST /v1/sessions`. **That is a demo login with no identity check.** Production replaces it with OTP and OAuth 2.0 tokens.
+The prototype signs a session token per rider and driver at `POST /v1/sessions`. **That is a demo login with no identity check**, and it answers "not found" unless the server runs with `--demo`. People sign in with `POST /v1/auth/start` and `/verify`, and `POST /v1/session/end` signs out (`everywhere: true` for all devices).
 
 ## 3. Algorithms
 

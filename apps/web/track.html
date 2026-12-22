@@ -4,13 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Follow a trip</title>
+  <link rel="icon" href="/icons/rider-192.png">
+  <link rel="apple-touch-icon" href="/icons/rider-apple.png">
   <link rel="stylesheet" href="/styles.css">
 </head>
 <body>
 <main>
   <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
   <header class="appbar"><a class="brand" href="/"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg>Junction</a><span class="badge">Trip link</span></header>
-  <h1>Following a trip</h1>
+  <h1 id="title">Following a trip</h1>
   <p id="error" class="error" role="alert"></p>
   <div id="map" class="stage"></div>
   <div id="view"><div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div></div>

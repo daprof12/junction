@@ -45,6 +45,8 @@ async function world(t, { costsBy = 'owner', requireDocuments = false } = {}) {
   };
   const post = (token, path, body = {}) => call(token, 'POST', path, body);
   const admin = (await post(null, '/v1/admin/session', { key: 'k' })).data.token;
+  // These tests move the clock by days, so the desk chooses to stay signed in for longer.
+  await post(admin, '/v1/admin/settings/security', { values: { deskHours: 720 }, reason: 'Long test' });
   let n = 0;
   const company = async () => {
     const { data } = await post(null, '/v1/companies', { name: `Lot ${++n}`, type: 'dealer', regNo: `R${n}`, contactName: 'M', phone: `080${n}` });

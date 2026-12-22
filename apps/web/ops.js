@@ -1,4 +1,5 @@
 // Operations pages: live trips, trip records, prices, integrations and the audit log.
+import { ask, sure } from '/confirm.js';
 import { api, button, el, empty, naira, p, row } from '/common.js';
 import { createMap } from '/map.js';
 import { CLASS_NAMES } from '/car.js';
@@ -18,6 +19,7 @@ const assign = (sheet, token, trip, done) => sheet.act(trip.state === 'SEARCHING
   const pick = select('Driver, nearest first', drivers.map((d) => [d.id, `${d.name} · ${d.plate} · ${d.km} km away`]));
   const reason = reasonInput();
   sheet.push('Assign a driver', pick, reason, footbar(sheet.act('Send request', async () => {
+    if (!(await ask({ title: 'Send this trip to them?', danger: trip.state !== 'SEARCHING', glyph: 'car', text: trip.state === 'SEARCHING' ? 'The driver is asked now.' : 'The present driver loses the trip and is told.', facts: [['Driver', pick.selectedOptions?.[0]?.textContent ?? '']], yes: 'Send request' }))) return;
     await api(`/v1/admin/trips/${trip.id}/assign`, { method: 'POST', token, body: { driverId: pick.value, reason: reason.value } });
     await done('Request sent to the driver');
   }, 'primary')));
@@ -35,10 +37,11 @@ function tripMap(places, trip, driver) {
 
 const STATUS = [['', 'Any status'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['NO_DRIVER', 'No driver found'], ...Object.entries(STATE)];
 const TYPES = [['', 'Any type'], ['ride', 'Ride'], ['shared', 'Shared seat'], ['delivery', 'Delivery']];
+const KIND_ICONS = { ride: 'car', shared: 'people', delivery: 'bag' };
 const nameOf = (list, id) => list.find(([key]) => key === id)?.[1] ?? id;
 const stateBadge = (state) => badge(nameOf(STATUS, state), state === 'COMPLETED' ? 'approved' : ['CANCELLED', 'NO_DRIVER'].includes(state) ? 'bad' : 'pending');
 
-export async function tripsScreen(token, actions) {
+export async function tripsScreen(token, actions, may = () => false, go = () => {}) {
   const places = await api('/v1/places');
   const list = el('div');
   const totals = el('div');
@@ -49,9 +52,10 @@ export async function tripsScreen(token, actions) {
       tabbed([
         ['Overview', [tripMap(places, r, r.driver?.lat ? r.driver : null),
           facts(['From', r.pickup.label || 'Pickup'], ['To', r.dropoff.label || 'Drop-off'], ['State', r.region], ['Distance', `${r.km} km`], ['Type', nameOf(TYPES, r.mode)], ['Booked', when(r.at)],
-            r.completedAt ? ['Completed', when(r.completedAt)] : null, r.parcel ? ['Package', `${r.parcel.description} · ${r.parcel.weightKg} kg`] : null)]],
+            r.completedAt ? ['Completed', when(r.completedAt)] : null, r.endedAwayKm > 0.4 ? ['Ended', `${r.endedAwayKm} km from the drop-off`] : null, ...(r.cancelReasons ?? []).map((x) => [`Cancelled by the ${x.by}`, x.reason]), r.parcel ? ['Package', `${r.parcel.description} · ${r.parcel.weightKg} kg`] : null)]],
         ['People', [facts(['Driver', r.driver ? `${r.driver.name} · ${r.driver.plate}` : 'None'], r.driver?.phone ? ['Driver’s phone', r.driver.phone] : null, ['Passenger’s phone', r.riderPhone ?? 'None']),
-          call(r.driver?.phone, 'driver'), call(r.riderPhone, 'passenger')]],
+          el('div', { className: 'actions' }, call(r.driver?.phone, 'driver'), call(r.riderPhone, 'passenger'),
+            may('users') && r.driver ? button('Driver’s record', () => go('Users', `driver:${r.driver.id}`)) : null, may('users') && r.riderId ? button('Passenger’s record', () => go('Users', `rider:${r.riderId}`)) : null)]],
         ['Money', [facts(['Fare', naira(r.fareKobo)], ['Paid by', r.payment], r.split ? ['Platform fee', naira(r.split.platform)] : null, r.cancelFeeKobo ? ['Cancellation fee', naira(r.cancelFeeKobo)] : null)]],
         ['Timeline', [el('ol', { className: 'todo' }, ...r.timeline.map((e) => el('li', { className: 'done' }, el('strong', { textContent: words(e.type) }), el('span', { className: 'muted', textContent: when(e.at) }))))]],
       ])];
@@ -81,10 +85,13 @@ export async function tripsScreen(token, actions) {
       ...all.trips.map((t) => [t.ref, when(t.at), t.from, t.to, t.region, nameOf(TYPES, t.mode), t.driverName, t.plate, t.fareKobo / 100, nameOf(STATUS, t.state)])]);
     toast(all.total > all.trips.length ? `Downloaded the latest ${all.trips.length} of ${all.total} trips` : `Downloaded ${all.total} trips`);
   }));
-  return el('div', {}, totals, filters.node, list);
+  const root = el('div', {}, totals, filters.node, list);
+  // Any trip opens by its id, even one that is not on the page of the list being shown.
+  root.openRecord = (id) => open({ id, ref: id.slice(0, 8).toUpperCase() });
+  return root;
 }
 
-export function liveScreen(token, mayAssign) {
+export function liveScreen(token, mayAssign, go) {
   let places = [];
   const counts = el('div');
   const list = el('div', { className: 'livelist' });
@@ -102,8 +109,9 @@ export function liveScreen(token, mayAssign) {
     draw();
   }, {
     q: input('Search', { type: 'search', maxLength: 40, placeholder: 'Driver, plate or place' }), ...placeBoxes(),
-    type: select('Vehicle type', [['', 'All vehicles'], ...Object.entries(CLASS_NAMES)]),
+    kind: select('Trip type', TYPES),
     status: select('Status', [['', 'Any status'], ['free', 'Free drivers'], ['busy', 'Busy drivers'], ...Object.entries(STATE)]),
+    type: select('Vehicle', [['', 'All vehicles'], ...Object.entries(CLASS_NAMES)]),
   });
 
   const update = async () => {
@@ -127,7 +135,7 @@ export function liveScreen(token, mayAssign) {
     const riding = t.state === 'IN_PROGRESS';
     return [headline(STATE[t.state], t.flag ? badge(t.flag, 'bad') : badge(`${t.stateMin} min`)),
       tripMap(places, t, data.drivers.find((d) => d.ref === t.driverRef)),
-      facts(['Type', t.shared ? 'Shared seat' : nameOf(TYPES, t.mode)], ['Fare', naira(t.fareKobo)], ['Driver', t.driverName ? `${t.driverName} · ${t.plate}` : 'No driver yet'],
+      facts(['Type', nameOf(TYPES, t.type)], ['Vehicle', CLASS_NAMES[t.vehicleClass]], ['Fare', naira(t.fareKobo)], ['Driver', t.driverName ? `${t.driverName} · ${t.plate}` : 'No driver yet'],
         t.driverPhone ? ['Driver’s phone', t.driverPhone] : null, t.riderPhone ? ['Passenger’s phone', t.riderPhone] : null),
       call(t.driverPhone, 'driver'), call(t.riderPhone, 'passenger'),
       riding ? p('A trip with someone on board cannot be cancelled here. Call them.', 'muted') : null,
@@ -135,19 +143,21 @@ export function liveScreen(token, mayAssign) {
         withReason(sheet, 'Cancel trip', { note: 'No one is charged a fee.', reasons: CANCEL_REASONS, yes: 'Cancel this trip' }, async (reason) => {
           await api(`/v1/admin/trips/${t.id}/cancel`, { method: 'POST', token, body: { reason } });
           await done('Trip cancelled');
-        }), t.shared ? null : assign(sheet, token, t, done))];
+        }), t.type === 'shared' ? null : assign(sheet, token, t, done))];
   });
 
   function draw() {
     if (!data || !map) return;
-    const [q, state, area, type, status] = ['q', 'state', 'area', 'type', 'status'].map(filters.value);
+    const [q, state, area, type, status, kind] = ['q', 'state', 'area', 'type', 'status', 'kind'].map(filters.value);
     const onTrip = status && !['free', 'busy'].includes(status);
     const trips = data.trips.filter((t) => (!state || t.region === state) && has(area, t.from, t.to, t.area)
       && has(q, t.from, t.to, t.driverName ?? '', t.plate ?? '') && (!onTrip || t.state === status)
-      && (!type || data.drivers.find((d) => d.ref === t.driverRef)?.vehicleClass === type) && status !== 'free');
+      && (!type || t.vehicleClass === type) && (!kind || t.type === kind) && status !== 'free');
     const refs = new Set(trips.map((t) => t.driverRef));
     const drivers = data.drivers.filter((d) => (!state || d.region === state) && has(area, d.area)
       && has(q, d.name, d.plate, d.area) && (!type || d.vehicleClass === type)
+      // With a trip type: the drivers on those trips, and the free ones who take them.
+      && (!kind || (d.busy ? refs.has(d.ref) : d.takes.includes(kind)))
       && (status !== 'free' || !d.busy) && (status !== 'busy' || d.busy) && (!onTrip || refs.has(d.ref)));
     shown.textContent = filters.any() ? `Showing ${drivers.length} of ${data.drivers.length} drivers and ${trips.length} of ${data.trips.length} trips` : '';
     map.update({
@@ -155,18 +165,29 @@ export function liveScreen(token, mayAssign) {
       vehicles: drivers.map((d) => ({ ...d, role: d.busy ? 'assigned' : undefined, label: `${d.name}, ${d.plate}, ${d.busy ? 'busy' : 'free'}` })),
     });
     const c = data.counts;
-    counts.replaceChildren(tiles([
-      { label: 'Drivers online', value: c.online, icon: 'car' }, { label: 'Free drivers', value: c.free, icon: 'check' }, { label: 'Waiting for a driver', value: c.searching, icon: 'Trips', alert: c.searching > 0 },
-      { label: 'Trips under way', value: c.underway, icon: 'pin' }, { label: 'Open alerts', value: c.alerts, icon: 'alert', alert: c.alerts > 0 }, { label: 'No driver found today', value: c.noDriverToday, icon: 'flag' }]));
+    const top = tiles([
+      { label: 'Drivers online', value: c.online, icon: 'car', sub: `${c.free} free` },
+      { label: 'Waiting for a driver', value: c.searching, icon: 'Trips', alert: c.waitMin > 0, sub: `${c.noDriverToday} found no driver today` },
+      { label: 'Trips under way', value: c.underway, icon: 'pin', sub: c.flagged ? `${c.flagged} with a problem` : 'No problems' },
+      { label: 'Open SOS alerts', value: c.alerts, icon: 'shield', alert: c.alerts > 0, sub: c.alerts ? 'Answer these first' : 'None open' }]);
+    top.classList.add('four');
+    counts.replaceChildren(top);
     const next = JSON.stringify(trips);
     if (next === key) return;
     key = next;
     list.replaceChildren(section('Trips now', trips.map((t) => ({
-      id: t.id, icon: 'car', label: `${t.from} → ${t.to}`, hint: `${STATE[t.state]} for ${t.stateMin} min · ${t.driverName ?? 'no driver yet'}`,
+      id: t.id, icon: KIND_ICONS[t.type], label: `${t.from} → ${t.to}`, hint: `${nameOf(TYPES, t.type)} · ${STATE[t.state]} for ${t.stateMin} min · ${t.driverName ?? 'no driver yet'}`,
       end: t.flag ? badge(t.flag, 'bad') : badge(naira(t.fareKobo)), onclick: () => openTrip(t),
     })), filters.any() ? 'No trip matches.' : 'No trips at the moment. Booked rides and deliveries show here as they happen.'));
   }
-  return { node: el('div', {}, counts, filters.node, shown, el('div', { className: 'livegrid' }, mapBox, list)), update };
+  const node = el('div', {}, counts, filters.node, shown, el('div', { className: 'livegrid' }, mapBox, list));
+  // Opened from the dashboard with a trip type, or with one trip. A trip that has ended is in the records.
+  node.openRecord = (id) => {
+    if (KIND_ICONS[id]) return filters.set('kind', id);
+    const trip = data.trips.find((t) => t.id === id);
+    return trip ? openTrip(trip) : mayAssign ? go('Trips', id) : toast('That trip has ended');
+  };
+  return { node, update };
 }
 
 const naira2kobo = (node) => Math.round(Number(node.value) * 100);
@@ -196,7 +217,7 @@ export async function pricingScreen(token, saved) {
     for (const box of Object.values(inputs)) box.oninput = show;
     show();
     return [note(), el('div', { className: 'formgrid' }, ...Object.entries(inputs).map(([key, box]) => el('div', {}, ...field(`${id}-${key}`, `${LABELS[key]} (₦)`, box)))), sample, reason,
-      footbar(sheet.act('Save prices', () => save(sheet, { classes: { [id]: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, naira2kobo(i)])) }, reason: reason.value }, `${c.label} prices saved`), 'primary'))];
+      footbar(sheet.act('Save prices', sure(() => ({ title: `Change ${c.label} prices for everyone?`, glyph: 'tag', text: 'Every new price a passenger sees uses these. Trips already booked keep their price.', facts: Object.keys(LABELS).filter((k) => naira2kobo(inputs[k]) !== c[k]).map((k) => [LABELS[k], `${naira(c[k])} → ${naira(naira2kobo(inputs[k]) || 0)}`]), yes: 'Save prices' }), () => save(sheet, { classes: { [id]: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, naira2kobo(i)])) }, reason: reason.value }, `${c.label} prices saved`)), 'primary'))];
   });
   const editFees = () => popup('Platform fees', (sheet) => {
     const own = number(percent(t.ownFeeBps));
@@ -208,10 +229,10 @@ export async function pricingScreen(token, saved) {
       ...field('network', 'Fee when a partner is involved, %', network),
       ...field('share', 'Shared seat, % of the solo fare (30 to 80)', share),
       ...field('cancel', 'Late cancellation fee (₦)', cancelFee), reason,
-      footbar(sheet.act('Save fees', () => save(sheet, {
+      footbar(sheet.act('Save fees', sure(() => ({ title: 'Change our fees for everyone?', glyph: 'tag', text: 'New trips use them at once. Trips already booked keep the old ones.', facts: [['On Junction rides', `${percent(t.ownFeeBps)}% → ${own.value}%`], ['With a partner', `${percent(t.networkFeeBps)}% → ${network.value}%`], ['Shared seat', `${t.sharePct}% → ${share.value}%`], ['Late cancellation', `${naira(t.cancelFeeKobo)} → ${naira(naira2kobo(cancelFee) || 0)}`]], yes: 'Save fees' }), () => save(sheet, {
         ownFeeBps: Math.round(Number(own.value) * 100), networkFeeBps: Math.round(Number(network.value) * 100),
         sharePct: Number(share.value), cancelFeeKobo: naira2kobo(cancelFee), reason: reason.value,
-      }, 'Platform fees saved'), 'primary'))];
+      }, 'Platform fees saved')), 'primary'))];
   });
   const amount = (kobo) => ({ text: naira(kobo), sort: kobo });
   return el('div', {},
@@ -296,6 +317,8 @@ export async function partnersScreen(token, saved, actions) {
           ...(x.managed ? [] : [...field(`s-${x.id}`, 'Share when they supply the driver, %', supply), ...field(`d-${x.id}`, 'Share when they bring the order, %', demand),
             ...field(`h-${x.id}`, 'Webhook address for messages', hook), stage]), access, reason,
           footbar(sheet.act('Save changes', async () => {
+            const off = access.value === 'off';
+            if (!(await ask({ title: off && !x.suspended ? `Suspend ${x.name}?` : `Save changes to ${x.name}?`, danger: off, text: off ? 'New offers stop now and their system is blocked.' : 'Their shares and connection change at once.', yes: off ? 'Suspend' : 'Save changes' }))) return;
             await api(`/v1/admin/partners/${x.id}/save`, { method: 'POST', token, body: {
               reason: reason.value, suspended: access.value === 'off',
               ...(!x.managed && { supplyBps: Math.round(Number(supply.value) * 100), demandBps: Math.round(Number(demand.value) * 100), webhookUrl: hook.value.trim(), testing: stage.value === 'testing' }),

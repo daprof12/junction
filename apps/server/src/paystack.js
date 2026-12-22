@@ -37,8 +37,8 @@ export function createPaystack({ secretKey, fetcher = fetch } = {}) {
     start: ({ email, amountKobo, reference, callbackUrl, channel }) =>
       call('POST', '/transaction/initialize', { email, amount: amountKobo, currency: 'NGN', reference, callback_url: callbackUrl, ...(channel && { channels: [channel] }) }),
     verify: (reference) => call('GET', `/transaction/verify/${encodeURIComponent(reference)}`),
-    async banks() {
-      if (!banks || Date.now() - banks.at > 3_600_000) {
+    async banks({ fresh = false } = {}) {
+      if (fresh || !banks || Date.now() - banks.at > 3_600_000) {
         const list = await call('GET', '/bank?country=nigeria&currency=NGN&perPage=100');
         banks = { at: Date.now(), list: list.filter((b) => b.active !== false).map((b) => ({ code: String(b.code), name: String(b.name) })).sort((a, b) => a.name.localeCompare(b.name)) };
       }

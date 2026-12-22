@@ -1,4 +1,5 @@
 // The people who drive the owner's cars: who is applying, who is paying, and what to do about each one.
+import { ask } from '/confirm.js';
 import { button, el, empty, h2, modal, naira, p, row } from '/common.js';
 import { agreedText, bar } from '/plans.js';
 import { choices, field, planTerms, signUpRows } from '/widgets.js';
@@ -41,6 +42,8 @@ export function review(a) {
     const handover = recordForm('The car today');
     return [...field('gcar', 'Car to give', vehicle), ...handover.nodes, a.terms.depositKobo ? p(`Approving records the ${naira(a.terms.depositKobo)} deposit as received.`, 'muted') : null,
       box.act('Approve and give the car', async () => {
+        const car = free.find((c) => c.id === vehicle.value);
+        if (!(await ask({ title: `Give ${car?.plate ?? 'this car'} to ${a.driver.name}?`, danger: false, glyph: 'car', text: 'A contract starts now on the terms they accepted.', facts: [['Offer', a.terms.title], a.terms.periodKobo ? ['Each payment', naira(a.terms.periodKobo)] : null, a.terms.depositKobo ? ['Deposit received', naira(a.terms.depositKobo)] : null], yes: 'Give the car' }))) return;
         const made = await send(`/v1/company/applications/${a.id}`, { approve: true, vehicleId: vehicle.value, handover: handover.read() });
         await sendPhotos(box, handover, made.id, 'given', () => box.close());
       }, 'primary')].filter(Boolean);
@@ -107,6 +110,7 @@ function showDriver(box, contractId) {
     c.notice ? p(`Wants to stop driving this car: ${c.notice.reason}`, 'warn') : null,
     ...(ours ? [] : c.said.map((s) => el('div', { className: 'said' }, row(`Says they paid · ${s.ref}`, naira(s.amountKobo)),
       can.pay ? el('div', { className: 'actions' }, box.act('I have it', async () => {
+        if (!(await ask({ title: 'Is this money in your account?', danger: false, glyph: 'Wallet', text: `It is taken off what ${driverName(x)} owes. This cannot be undone.`, facts: [['Amount', naira(s.amountKobo)], ['Reference', s.ref]], yes: 'Yes, I have it', no: 'Not yet' }))) return;
         await send(`/v1/company/contracts/${contractId}/payments`, { amountKobo: s.amountKobo, ref: s.ref });
         await again();
       }, 'compact primary'), box.act('I cannot find it', () => box.push('Not received?', ...refuseStep(box, x, s, again)), 'compact')) : null))),

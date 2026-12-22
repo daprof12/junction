@@ -1,5 +1,8 @@
-// A small 3D renderer for the cars: each vehicle is a lofted shell seen from above and to the
-// side, lit face by face and drawn back to front as SVG. It turns to any heading.
+// Pictures of the cars for every screen. cargl.js draws them with the graphics chip. Where there is
+// none, the small renderer in this file draws a simpler car: a lofted shell, lit face by face and
+// drawn back to front as SVG. Both turn to any heading.
+import { hasGl, onLogo, paintCar } from '/cargl.js';
+
 export const COLOURS = { White: '#f5f5f2', Black: '#1c1d1f', Silver: '#c3c7cb', Grey: '#7d8287', Blue: '#1f5fbf', Red: '#c0302b', Green: '#1d7a4f', Yellow: '#f2c014', Brown: '#7a5232' };
 
 const NS = 'http://www.w3.org/2000/svg';
@@ -14,7 +17,9 @@ const PITCH = (27 * Math.PI) / 180; // how far down the camera looks
 const SIN = Math.sin(PITCH);
 const COS = Math.cos(PITCH);
 
-export const paintOf = (vehicle) => vehicle.brand?.color ?? COLOURS[vehicle.color] ?? '#a9b0b5';
+const paintOf = (vehicle) => COLOURS[vehicle.color] ?? '#a9b0b5';
+const coat = (vehicle) => vehicle.brand?.color ?? paintOf(vehicle); // the simple renderer has one colour
+export const LIVERIES = { full: 'Full colour', two: 'Two tone', stripe: 'Side stripe', door: 'Door logo only' };
 
 // Model space: x runs to the front, y to the left, z up. The ground is z = 0.
 // A body station is [x, half width, underside, shoulder]; a cabin station is
@@ -267,12 +272,12 @@ function badge(cam, brand, [x, z], y) {
 
 // Eight headings that always show a side of the vehicle, never dead ahead or behind.
 const VIEWS = [25, 65, 115, 155, 205, 245, 295, 335];
-export const viewOf = (heading) => VIEWS[Math.floor((((heading % 360) + 360) % 360) / 45)];
+const viewOf = (heading) => VIEWS[Math.floor((((heading % 360) + 360) % 360) / 45)];
 
 // Centred on 0,0 and about 50 units long.
-export function car3d(vehicle, heading = 115) {
+function drawn(vehicle, heading = 115) {
   const model = MODELS[vehicle.vehicleClass] ?? MODELS.car;
-  const paint = paintOf(vehicle);
+  const paint = coat(vehicle);
   const cam = camera(viewOf(heading));
   const width = Math.max(...model.body.map((b) => b[1]));
   const length = model.body.at(-1)[0] - model.body[0][0];
@@ -335,7 +340,96 @@ export function car3d(vehicle, heading = 115) {
     ...(vehicle.brand ? [badge(cam, vehicle.brand, model.badge, Math.max(width, model.cargo?.[0][1] ?? 0) + 0.15)] : []));
 }
 
-export const car3dPicture = (vehicle) => s('svg', { viewBox: '-31 -21 62 40', class: 'car3d', role: 'img', 'aria-label': `${vehicle.brand?.name ?? ''} ${vehicle.color ?? ''} car`.trim() }, car3d(vehicle));
+// Bigger vehicles need more room in the picture.
+const ROOM = { truck: [74, -0.1], van: [64, -0.05], keke: [46, -0.05], bike: [44, -0.06] };
+const RATIO = 1.5;
+// Paints a car on a canvas of the given width in screen pixels.
+function paintOn(canvas, vehicle, width, { heading = 115, pitch, spread, lift, sharp = 2 } = {}) {
+  const [room, up] = ROOM[vehicle.vehicleClass] ?? [58, 0];
+  const w = Math.round(width * Math.min(window.devicePixelRatio || 1, sharp));
+  if (canvas.width !== w) Object.assign(canvas, { width: w, height: Math.round(w / RATIO) });
+  return paintCar(canvas, vehicle, { heading, pitch, paint: paintOf(vehicle), spread: spread ?? room, lift: lift ?? up });
+}
+
+// For drawings made as SVG. The picture comes a moment after its place in the drawing.
+const shots = new Map(); // look -> promise of a picture's address
+export function car3d(vehicle, heading = 115) {
+  if (!hasGl()) return drawn(vehicle, heading);
+  const key = [vehicle.vehicleClass, vehicle.model, vehicle.color, vehicle.brand?.name, heading].join('|');
+  if (!shots.has(key)) {
+    const canvas = document.createElement('canvas');
+    paintOn(canvas, vehicle, 280, { heading, spread: 62, lift: 0 });
+    shots.set(key, new Promise((done) => { canvas.toBlob((file) => done(URL.createObjectURL(file))); }));
+  }
+  const image = s('image', { x: -31, y: -20.7, width: 62, height: 41.3 });
+  shots.get(key).then((address) => image.setAttribute('href', address));
+  return s('g', {}, image);
+}
+
+// A car as an element of its own. `look` paints it again: at another heading, or as another car.
+export function carCanvas(vehicle, { width = 240, heading = 115, pitch, className = 'car3d' } = {}) {
+  let now = { vehicle, heading, pitch };
+  if (!hasGl()) {
+    const node = s('svg', { viewBox: '-31 -21 62 40', class: className, role: 'img' }, drawn(vehicle, heading));
+    return { node, look: (next) => { now = { ...now, ...next }; node.replaceChildren(drawn(now.vehicle, now.heading)); } };
+  }
+  const node = document.createElement('canvas');
+  node.className = className;
+  node.setAttribute('role', 'img');
+  const look = (next) => { now = { ...now, ...next }; paintOn(node, now.vehicle, width, now); };
+  look({});
+  // A logo that arrives later is painted on then.
+  let seen = false;
+  const stop = onLogo(() => { seen ||= node.isConnected; if (seen && !node.isConnected) stop(); else look({}); });
+  return { node, look };
+}
+
+const label = (vehicle) => `${vehicle.brand?.name ?? ''} ${vehicle.color ?? ''} car`.trim();
+export function car3dPicture(vehicle, options) {
+  const { node } = carCanvas(vehicle, options);
+  node.setAttribute('aria-label', label(vehicle));
+  return node;
+}
+
+// A car that can be turned round with a finger, the mouse or the arrow keys.
+export function carViewer(vehicle) {
+  const car = carCanvas(vehicle, { width: 300, heading: 150, pitch: 22 });
+  const { node } = car;
+  if (!hasGl()) return Object.assign(node, { look: car.look });
+  let heading = 150;
+  let from = null;
+  let speed = 0;
+  let running = false;
+  const still = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const turn = (by) => { heading = (heading + by + 360) % 360; car.look({ heading }); };
+  const run = () => {
+    if (from !== null || Math.abs(speed) < 0.15 || !node.isConnected) { running = false; return; }
+    turn(speed);
+    speed *= 0.94;
+    requestAnimationFrame(run);
+  };
+  const go = () => { if (!running) { running = true; requestAnimationFrame(run); } };
+  node.classList.add('spin');
+  node.tabIndex = 0;
+  node.setAttribute('aria-label', `${label(vehicle)}. Drag or use the arrow keys to turn it.`);
+  node.addEventListener('pointerdown', (e) => { from = e.clientX; speed = 0; node.setPointerCapture(e.pointerId); });
+  node.addEventListener('pointermove', (e) => {
+    if (from === null) return;
+    speed = (from - e.clientX) * 0.7;
+    from = e.clientX;
+    turn(speed);
+  });
+  const end = () => { from = null; if (!still) go(); };
+  node.addEventListener('pointerup', end);
+  node.addEventListener('pointercancel', end);
+  node.addEventListener('keydown', (e) => {
+    const by = { ArrowLeft: 15, ArrowRight: -15 }[e.key];
+    if (by) { e.preventDefault(); turn(by); }
+  });
+  // It turns in as it arrives, which shows that it can be turned.
+  if (!still) { heading = 60; car.look({ heading }); speed = 5.4; go(); }
+  return Object.assign(node, { look: car.look });
+}
 
 // A parcel seen from the same height as the cars: top, two sides and a strip of tape.
 function parcelArt() {

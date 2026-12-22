@@ -48,6 +48,8 @@ Location is the heaviest load: 5,000 drivers pinging every 4 s is about 1,250 wr
 
 Two availability zones, point-in-time recovery, restore drills each quarter, circuit breakers per partner (a slow partner is dropped from quotes, not waited for; 1.5 s budget), graceful degradation: cash and last-known price when a provider is down.
 
+**Prototype backups (implemented):** the server copies its database at start and once each day to `backups`, beside the database, and keeps 14. A copy can also be made under Settings, Setup and backups. To restore, stop the server, remove `junction.db-wal` and `junction.db-shm`, and put a copy in place of `junction.db`. Uploaded files are not in these copies, and copies on the same computer do not help if it is lost: production must also copy both somewhere else.
+
 ## 6. Cost control
 
 Cache routes and geocodes, budget maps and SMS per trip, right-size weekly, alert on spend.

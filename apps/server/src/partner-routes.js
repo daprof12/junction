@@ -1,24 +1,23 @@
 // The signed API that partner apps call, and the partner's own web screens.
 // Returns undefined when the path is not one of these.
+import { brandChoice, partnerBrand } from './brands.js';
 import { AppError } from './domain.js';
 
 const REF = /^[\w-]{1,64}$/;
 
-export async function partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips }) {
+export async function partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips, guarded }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
 
   // ---- the partner's screens ----
   if (route === 'POST /v1/portal/session') {
-    const version = hub.portalLogin(String(body.id ?? ''), body.key);
+    const version = guarded(req, 'partner', () => hub.portalLogin(String(body.id ?? ''), body.key));
     return { token: tokenFor('partner', `${body.id}~${version}`) };
   }
   if (path.startsWith('/v1/portal/')) {
-    const [id, version] = session(req, 'partner').id.split('~');
+    const id = hub.signedIn(session(req, 'partner').id);
     const p = hub.partner(id);
-    // New keys end every earlier sign-in.
-    if (String(p.keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
     if (route === 'GET /v1/portal/overview') {
       // Their drivers' trips and the orders they brought. No passenger details.
       const own = (o) => o.sourcePartner === id || platform.drivers.get(o.driverId)?.partnerId === id;
@@ -39,7 +38,7 @@ export async function partnerRoutes({ req, path, query, body, raw, platform, hub
           ...platform.incidents.filter((i) => ids.has(i.orderId)).map((i) => ({ kind: 'SOS', ref: i.orderId.slice(0, 8).toUpperCase(), at: i.at, status: i.status })),
           ...[...trips.disputes.values()].filter((x) => ids.has(x.orderId)).map((x) => ({ kind: x.reason, ref: x.orderId.slice(0, 8).toUpperCase(), at: x.at, status: x.status })),
         ].sort((a, b) => b.at - a.at),
-        id, name: p.name, testing: !!p.testing, suspended: !!p.suspended, supplyBps: p.supplyBps, demandBps: p.demandBps,
+        id, name: p.name, brand: { ...partnerBrand(id, p), livery: p.brand?.livery ?? 'full' }, testing: !!p.testing, suspended: !!p.suspended, supplyBps: p.supplyBps, demandBps: p.demandBps,
         webhookUrl: p.webhookUrl ?? '', lastApiCall: p.lastSeen ?? null, checklist: hub.checklist(id), statement: hub.statement(id),
         drivers: [...platform.drivers.values()].filter((d) => d.partnerId === id)
           .map((d) => ({
@@ -51,6 +50,7 @@ export async function partnerRoutes({ req, path, query, body, raw, platform, hub
       };
     }
     if (route === 'GET /v1/portal/statement.csv') return { csv: hub.csv(id) };
+    if (route === 'POST /v1/portal/brand') return hub.setBrand(id, brandChoice(body));
     if (route === 'POST /v1/portal/keys') return hub.issueKeys(id);
     if ((m = match('POST', /^\/v1\/portal\/messages\/(\d+)\/resend$/))) {
       hub.resend(id, Number(m[1]));

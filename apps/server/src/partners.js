@@ -63,6 +63,21 @@ export class PartnerHub {
     return p;
   }
 
+  // The partner behind a portal sign-in. New keys end every earlier sign-in.
+  signedIn(session) {
+    const [id, version] = session.split('~');
+    if (String(this.partner(id).keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
+    return id;
+  }
+
+  // How this partner's cars look on the passenger's map.
+  setBrand(id, look) {
+    const p = this.partner(id);
+    p.brand = { ...p.brand, ...look };
+    this.#settings(id).brand = p.brand;
+    return p.brand;
+  }
+
   #settings(id) {
     return (this.platform.partnerSettings[id] ??= {});
   }

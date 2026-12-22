@@ -14,10 +14,10 @@ export const short = (kobo) => {
   return `₦${n >= 1e6 ? `${cut(n / 1e6)}M` : n >= 1000 ? `${cut(n / 1000)}K` : Math.round(n)}`;
 };
 // A round top value and the lines under it.
-function scale(max) {
-  const rough = Math.max(max, 100_00) / 3;
+function scale(max, least) {
+  const rough = Math.max(max, least) / 3;
   const size = 10 ** Math.floor(Math.log10(rough));
-  const step = [1, 2, 2.5, 5, 10].map((x) => x * size).find((x) => x >= rough);
+  const step = [1, 2, 2.5, 5, 10].map((x) => x * size).find((x) => x >= rough && (least > 3 || Number.isInteger(x)));
   const count = Math.max(1, Math.ceil(Math.max(max, 1) / step));
   return Array.from({ length: count + 1 }, (_, i) => i * step);
 }
@@ -27,8 +27,10 @@ const H = 200;
 const BOX = { left: 44, right: 4, top: 20, bottom: 24 };
 
 // points: { name, title, value, lines: [[label, text]], future }. label says what the chart shows.
-export function columns(points, label) {
-  const ticks = scale(Math.max(...points.map((x) => x.value)));
+// Values are money in kobo, or whole numbers with { count: true }.
+export function columns(points, label, { count = false } = {}) {
+  const [brief, full] = count ? [String, String] : [short, naira];
+  const ticks = scale(Math.max(...points.map((x) => x.value)), count ? 3 : 100_00);
   const top = ticks.at(-1);
   const height = H - BOX.top - BOX.bottom;
   const y = (v) => BOX.top + height * (1 - v / top);
@@ -46,10 +48,10 @@ export function columns(points, label) {
   });
   const chart = svg('svg', { viewBox: `0 0 ${W} ${H}`, role: 'img', 'aria-label': label, class: 'plot' },
     ...ticks.map((v) => svg('line', { class: v ? 'c-grid' : 'c-base', x1: BOX.left, x2: W - BOX.right, y1: y(v), y2: y(v) })),
-    ...ticks.map((v) => svg('text', { class: 'c-text', x: BOX.left - 6, y: y(v) + 3.5, 'text-anchor': 'end' }, short(v))),
+    ...ticks.map((v) => svg('text', { class: 'c-text', x: BOX.left - 6, y: y(v) + 3.5, 'text-anchor': 'end' }, brief(v))),
     ...marks.filter(Boolean),
     ...points.map((x, i) => (i % every ? '' : svg('text', { class: 'c-text', x: middle(i), y: H - 6, 'text-anchor': 'middle' }, x.name))),
-    points[best].value > 0 ? svg('text', { class: 'c-top', x: Math.min(W - 24, middle(best)), y: y(points[best].value) - 6, 'text-anchor': 'middle' }, short(points[best].value)) : '');
+    points[best].value > 0 ? svg('text', { class: 'c-top', x: Math.min(W - 24, middle(best)), y: y(points[best].value) - 6, 'text-anchor': 'middle' }, brief(points[best].value)) : '');
 
   // The whole band answers to a finger or the pointer, not only the bar. Arrow keys do the same.
   const tip = el('div', { className: 'charttip', hidden: true });
@@ -65,7 +67,7 @@ export function columns(points, label) {
     tip.hidden = i < 0;
     if (i < 0) return;
     const x = points[i];
-    tip.replaceChildren(el('strong', { textContent: naira(x.value) }), el('span', { textContent: x.title }), ...(x.lines ?? []).map(([a, b]) => el('span', { textContent: `${b} ${a}` })));
+    tip.replaceChildren(el('strong', { textContent: full(x.value) }), el('span', { textContent: x.title }), ...(x.lines ?? []).map(([a, b]) => el('span', { textContent: `${b} ${a}` })));
     const half = tip.offsetWidth / 2;
     const room = node.clientWidth;
     tip.style.left = `${Math.min(room - half, Math.max(half, (middle(i) / W) * room))}px`;

@@ -4,6 +4,7 @@ import { Platform } from '../src/platform.js';
 import { Fleet } from '../src/fleet.js';
 import { Campaigns } from '../src/campaigns.js';
 import { Pool } from '../src/pool.js';
+import { roadKm } from '../src/domain.js';
 import { createApp } from '../src/server.js';
 import { PLACES, demoPartners, runBots, seedBots } from '../src/demo.js';
 
@@ -152,6 +153,9 @@ test('HTTP: sign-in required, chat, stranger alert and the follow link', async (
     assert.equal((await call('POST', '/v1/shared/request', trip, anon, { 'idempotency-key': 'a' })).status, 403);
     const rider = await signIn('08030000040');
     const stranger = await signIn('08030000041');
+    // As with a ride alone, we first need someone to call in an emergency.
+    assert.equal((await call('POST', '/v1/shared/request', trip, rider, { 'idempotency-key': 'b' })).data.error.code, 'profile_needed');
+    await call('POST', '/v1/me/profile', { name: 'Ada', emergencyName: 'Bola', emergencyPhone: '08030000078' }, rider);
     const order = (await call('POST', '/v1/shared/request', trip, rider, { 'idempotency-key': 'b' })).data;
     assert.equal((await call('GET', `/v1/orders/${order.id}/chat`, null, rider)).status, 409);
     platform.respond(d.id, order.id, true);
@@ -181,4 +185,65 @@ test('a passenger and driver can message on a ride of their own, and not after i
   order.state = 'ACCEPTED';
   order.sourcePartner = 'voltfleet';
   assert.throws(() => pool.chat('driver', order), { code: 'no_chat' });
+});
+
+test('people share a car only on one route, though their junctions may differ', () => {
+  const along = (a, b, t) => ({ lat: at[a].lat + (at[b].lat - at[a].lat) * t, lng: at[a].lng + (at[b].lng - at[a].lng) * t, label: `${a} to ${b}, ${t}` });
+  const joins = (first, second) => {
+    const w = world();
+    const ask = (rider, [pickup, dropoff]) => w.pool.request(rider, { pickup, dropoff, vehicleClass: 'economy' }, rider);
+    w.accept(ask('r1', first));
+    return ask('r2', second).offer !== null;
+  };
+  const main = [at.wuse2, at.airport];
+  assert.ok(joins(main, [at.jabi, at.airport]), 'gets in at a later junction');
+  assert.ok(joins(main, [at.wuse2, along('wuse2', 'airport', 0.5)]), 'gets out at an earlier junction');
+  assert.ok(joins(main, [along('wuse2', 'airport', 0.1), along('wuse2', 'airport', 0.6)]), 'gets in and out along the way');
+  assert.ok(joins([at.wuse2, along('wuse2', 'airport', 0.5)], [along('wuse2', 'airport', 0.1), at.airport]), 'goes further on the same route');
+  assert.ok(!joins(main, [at.jabi, at.wuse2]), 'comes back the other way');
+  assert.ok(!joins(main, [at.wuse2, at.gwarinpa]), 'turns off to another part of town');
+  assert.ok(!joins(main, [at.wuse2, at.garki]), 'same junction, another route');
+  assert.ok(!joins([at.wuse2, at.cbd], [at.cbd, at.garki]), 'gets in where the first gets out: they never share the car');
+  assert.ok(!joins(main, [along('wuse2', 'airport', 0.35), at.airport]), 'on the route, but the pickup is over 8 km away');
+  assert.ok(!joins([at.jabi, at.airport], [at.maitama, at.airport]), 'to the same place, but the car would have to go back for them');
+});
+
+test('a full car: small delays do not add up, and nobody already passed is picked up', () => {
+  let seed = 5;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  const near = (t) => ({ lat: at.wuse2.lat + (at.airport.lat - at.wuse2.lat) * t + (rnd() - 0.5) * 0.05, lng: at.wuse2.lng + (at.airport.lng - at.wuse2.lng) * t + (rnd() - 0.5) * 0.05 });
+  let three = 0;
+  for (let i = 0; i < 300; i++) {
+    const w = world();
+    const orders = [w.book('r1', 'wuse2', 'airport')];
+    w.accept(orders[0]);
+    for (const rider of ['r2', 'r3', 'r4']) {
+      const t = rnd() * 0.3;
+      const o = w.pool.request(rider, { pickup: near(t), dropoff: near(t + 0.3 + rnd() * 0.4), vehicleClass: 'economy' }, rider);
+      if (o.offer) { w.accept(o); orders.push(o); } else w.platform.riderCancel(rider, o.id);
+    }
+    if (orders.length > 2) three += 1;
+    const stops = w.pool.driverView(w.driver.id).stops;
+    const reach = new Map();
+    let km = 0;
+    let from = at.wuse2;
+    for (const s of stops) { km += roadKm(from, s); from = s; reach.set(`${s.orderId}:${s.type}`, km); }
+    for (const o of orders) assert.ok(reach.get(`${o.id}:dropoff`) - reach.get(`${o.id}:pickup`) <= o.km + 5.01, 'nobody rides more than 5 km extra, however many join');
+    assert.ok(reach.get(`${orders[0].id}:pickup`) <= 2.01, 'the first passenger still waiting is not left waiting');
+  }
+  assert.ok(three > 20, `cars with three or more: ${three}`);
+  // The car has moved on with its passenger, so a pickup behind it is refused.
+  const w = world();
+  const a = w.book('r1', 'wuse2', 'airport');
+  w.accept(a);
+  w.ride(a);
+  w.platform.setPresence(w.driver.id, { online: true, shared: true, location: { lat: 9.06, lng: 7.4 } });
+  assert.equal(w.book('r2', 'wuse2', 'airport').offer, null);
+});
+
+test('a passenger sees how far the car is before booking a seat', () => {
+  const w = world();
+  const look = () => w.pool.quote('r2', { pickup: at.jabi, dropoff: at.airport }).options.find((o) => o.vehicleClass === 'economy');
+  w.accept(w.book('r1', 'wuse2', 'airport'));
+  assert.deepEqual([look().carsGoingYourWay, look().pickupKm, look().pickupMinutes], [1, 6.5, 12]);
 });

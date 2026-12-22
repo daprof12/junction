@@ -1,4 +1,5 @@
 // Document upload, profile editing, account deletion and company team screens.
+import { ask } from '/confirm.js';
 import { $, api, button, card, el, h2, menu, menuRow, modal, p, row, screenRow } from '/common.js';
 import { colourPicker, makePicker, FUEL_NAMES } from '/car.js';
 import { fill } from '/account.js';
@@ -60,6 +61,8 @@ export function deleteAccount(token, done) {
   return el('div', {},
     p('Your name, phone number and documents are removed. Trip money records are kept without them.', 'muted'), agree.node,
     button('Delete account', async () => {
+      if (!agree.box.checked) throw new Error('Tick the box first');
+      if (!(await ask({ title: 'Delete your account for good?', text: 'Your name, phone number, saved places and documents are removed now. Nobody can bring them back.', yes: 'Delete for good', no: 'Keep my account' }))) return;
       await api('/v1/me/delete', { method: 'POST', token, body: { confirm: agree.box.checked } });
       done();
     }, 'danger'));
@@ -183,6 +186,7 @@ export function teamCard(token) {
       card(h2('Team'), p(`You are signed in as ${team.you}.`, 'muted'), ...team.members.map((m) => el('div', {},
         row(`${m.name || 'Owner'} · ${m.phone}`, m.staffRole),
         owner && m.staffRole !== 'owner' ? button(`Remove ${m.name}`, async () => {
+          if (!(await ask({ title: `Remove ${m.name}?`, text: 'They are signed out now and can no longer open this company.', yes: 'Remove' }))) return;
           await api(`/v1/company/staff/${m.id}/remove`, { method: 'POST', token });
           await load();
         }, 'danger') : null))),

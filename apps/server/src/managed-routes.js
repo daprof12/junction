@@ -2,7 +2,7 @@
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
 
-export async function managedRoutes({ req, path, body, managed, vendors, settling, session, tokenFor }) {
+export async function managedRoutes({ req, path, body, managed, vendors, settling, session, tokenFor, guarded }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -83,7 +83,7 @@ export async function managedRoutes({ req, path, body, managed, vendors, settlin
 
   // ---- insurers and workshops ----
   if (route === 'POST /v1/service/session') {
-    const vendor = managed.login(body.name, body.key);
+    const vendor = guarded(req, 'service', () => managed.login(body.name, body.key));
     return { token: tokenFor('vendor', `${vendor.id}~${vendor.keyVersion}`) };
   }
   if (path.startsWith('/v1/service/')) {

@@ -85,7 +85,7 @@ Later: lead pipeline for applicants, message templates, service-level timers, br
 
 ## 8. Maps, live tracking and motion
 
-Built (`apps/web/map.js`): an animated vector map with a moving camera, zoom and recentre, filters (vehicle type, company, electric, air conditioning, boot, seats, child seat), tap a vehicle for distance and time, and Google Maps directions for drivers. **The roads are illustrative, not real streets**, and distances are straight-line × 1.35.
+Built (`apps/web/map.js`, `streets.js`): a map of Abuja's real streets, water, parks and landmarks from OpenStreetMap, with a moving camera, pan and pinch, zoom and recentre, filters (vehicle type, company, electric, air conditioning, boot, seats, child seat), tap a vehicle for distance and time, and Google Maps directions for drivers. Prices, distances and times follow the roads (`apps/server/src/roads.js`). Drivers get turn-by-turn directions with voice, and a new route when they leave the old one. See [the map data and its licence](../apps/server/map/README.md).
 
 | Stage | Camera | What the rider sees |
 |---|---|---|
@@ -99,7 +99,9 @@ Motion is switched off for people who ask their device to reduce it.
 
 Privacy: before acceptance a rider sees only type, company, features and a rounded position. The assigned driver's exact position is shared only during the job. Each vehicle has a stable map ID while the server runs, so a free vehicle could be followed over time; rotate these IDs before launch.
 
-Production: a map SDK (Mapbox, Google or OpenStreetMap-based) with search, live routing and ETA, offline tiles, and real GPS from the driver app over a push connection. In the prototype only demo bots move and the screen asks the server every second.
+The driver's place comes from their phone while they are online (about every 2 to 15 seconds as they move). Without permission they pick an area by hand. A browser stops sending when the app is closed, so background location needs the native app.
+
+Still needed: live traffic, more cities, offline maps, and a push connection instead of asking the server every second.
 
 ## 9. AI assistant
 
@@ -198,11 +200,11 @@ Everyone can view. Removing someone ends their access at once, and changes are l
 | Isolation | Car chat with quick phrases |
 | A passenger you do not want again | "Don't match me again", and a co-passenger trip report |
 
-**Matching:** a car already going that way comes first, else a free driver who opted in. A join is refused if the pickup is over 8 km of driving away, the new rider would travel more than 1.5 times their direct distance plus 1 km, or anyone aboard would arrive later by more than a quarter of their remaining distance (between 2 and 6 km).
+**Matching:** a car already on the route comes first, else the nearest free driver who opted in. People share a car only when they are on one route. They may get in and out at different junctions, but: their trips head the same way (within 45°); every stop made while someone is in the car lies on that person's own line (within 2 km, less on short trips) and not behind the car; and they really travel together for part of it. The car may be at most 8 km of driving from the new pickup, a near pickup is preferred, and the passenger sees the distance and minutes before booking. However many people join, nobody rides more than a fifth further than their own trip (between 1.5 and 5 km), and someone still waiting waits at most 2 km of driving longer.
 
 **Privacy:** passengers never see each other's surname, phone, pickup or destination. Chat is visible from the moment you join.
 
-**Not solved:** the app cannot see who is physically in the car; ID checks are manual; no gender preference (it cannot be verified honestly yet); distances are straight-line estimates; bonus campaigns count a shared journey once; the 55% price is a placeholder; shared-taxi rules in each state need legal advice before launch.
+**Not solved:** the app cannot see who is physically in the car; ID checks are manual; no gender preference (it cannot be verified honestly yet); routes follow the roads but do not know about traffic, so two sides of an expressway or a river look close: a road map service must supply the route before launch; bonus campaigns count a shared journey once; the 55% price is a placeholder; shared-taxi rules in each state need legal advice before launch.
 
 **Documents are enforced** for going online and for company actions, including accounts approved before the rule. Demo bots and drivers registered through a partner's signed API are exempt.
 
@@ -210,8 +212,8 @@ Everyone can view. Removing someone ends their access at once, and changes are l
 
 | Screen | What it does |
 |---|---|
-| Queue | SOS, document and account review, trip reports, support |
-| Live | Every online vehicle on the map, counts for today, trips under way with problems first, call driver or rider, cancel a trip that has not started (no fee) |
+| Dashboard | What is happening now, today beside yesterday at the same time, everything waiting for this person, trips by type, bookings by the hour, latest decisions and setup progress |
+| Live | Every online vehicle on the map, filtered by state, area, trip type (ride, shared seat, delivery), status and vehicle, trips under way with problems first, call driver or rider, cancel a trip that has not started (no fee) |
 | Pricing | Fare table per vehicle class, platform fees (never above 10%), shared seat share, late cancellation fee |
 | Partners | Each partner's drivers, trips and earnings; change shares; suspend or resume |
 | Audit log | Sign-ins (also failed ones), reviews, decisions, price and partner changes, company staff actions; searchable |
@@ -404,6 +406,8 @@ For fleet management software a company already uses. The owner creates the keys
 | `POST /v1/fleet-api/payments` | Record a driver payment (`contractId`, `amountKobo`, `ref`). The same `ref` twice is recorded once |
 | `GET /v1/fleet-api/events?after=<seq>` | Messages, for systems that cannot receive webhooks |
 
+**Try it.** `apps/fleet-demo/app.js` is a small stand-in for a company's own software (one file, no packages). Start Junction with `--demo`, create a key, set `FLEET_API_KEY` and `FLEET_SIGNING_SECRET`, run it, and save `http://127.0.0.1:4201/junction` as the webhook address. Its three numbered parts are all a real system needs: one function to call Junction, one to check a signature, and its own screen.
+
 **Webhooks.** Events: `application.received`, `contract.started`, `contract.ended`, `payment.recorded`, `vehicle.added`, `vehicle.removed`, `trip.completed`, `ping`. Each is a POST of `{ seq, type, at, data }` with `x-timestamp` and `x-signature`, the HMAC-SHA256 (hex) of `timestamp.POST.path.body` using the signing secret. Failed messages are retried up to 6 times with growing gaps; the company can send them again.
 
 **Protections.** Keys are shown once and only a hash is kept. 120 calls a minute. Webhook addresses must be public HTTPS (local addresses only in the local demo). The desk can switch a connection off, and a suspended company is locked out. Before production, also block private network ranges at the network level, because a name can change its address between our check and the send.
@@ -412,8 +416,23 @@ For fleet management software a company already uses. The owner creates the keys
 
 - Every screen shows records as rows or tiles (**List** / **Grid**); each opens a pop-up with its details and actions.
 - **Users** covers passengers, drivers and companies. A record shows trips, contracts, documents, wallet, support and actions, each only if the viewer's role covers it. Opening one is written to the audit log.
-- **Team** holds people and roles. Besides the five built-in roles you can add your own from 11 permissions. Nobody can grant, or manage someone holding, a permission they do not have themselves.
+- **Team** holds people and roles. Besides the five built-in roles you can add your own from the list of permissions. Nobody can grant, or manage someone holding, a permission they do not have themselves.
 - **Trips** keeps every booking with its map, fare, driver and timeline, filtered by state, area, date, status and type. Users filter by state, area and join date; the audit log by date. The state is worked out from the nearest state capital, or read from a company's address.
+- **Dashboard** lists only work the viewer's role covers, including managed fleet work, money to approve and messages, which open on their own pages. Queues are oldest first, show five rows until opened in full, and can be looked at one at a time. A trip type opens the live map already filtered.
+- **Live map, trip type:** shows the matching trips, the drivers on them, and the free drivers who take that kind of trip. The vehicle filter also finds trips that have no driver yet.
+- **Search** (the box at the top, or Ctrl+K) finds pages, people, trips, partner apps, team members and settings. It shows only what the viewer's role may open.
+- **Records link to each other:** a trip opens its driver and passenger, a person opens their trips and wallet, and a wallet opens the person.
+- **Reports** compares 7 days, 30 days or 13 weeks with the same time before: trips, fares, our fees, how bookings ended, busiest areas, ways to pay, cancel reasons and who drove.
+- **Settings** covers business details, payments, trips and matching, sign-ups and documents, safety, a notice to users, desk security, and setup and backups. Setup lists what is connected and what is still missing before real users. Nothing is saved until the person has seen each change as old → new.
+
+| Setting | What it changes |
+|---|---|
+| Ways to pay, services, vehicle types | They leave the passenger app within a minute, and the server refuses them for new bookings |
+| Take new bookings: off | New bookings are refused with our message; trips already booked carry on |
+| Answer time, search time, distance | How drivers are found, from the next request |
+| Sign-ups | New accounts are refused; existing people still sign in |
+| Extra documents | The driver or company must have them approved before working |
+| Emergency number | Every call button in the apps |
 
 ## How the user types depend on each other (reviewed 22 December 2026)
 

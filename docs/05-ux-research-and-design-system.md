@@ -86,7 +86,14 @@ The home screen is the source: ink, one lime accent, soft grey tiles and hairlin
 
 Back-office pages (operations, companies, partners, service partners) are up to 1040px wide and built from these.
 
-Still to specify per component: loading, error and offline states.
+| Question | dialog.ask (confirm.js) | Mark, title, facts, reasons, two buttons. Rises from the bottom on a phone |
+| Note | .toast (common.js toast) | What was saved, for about four seconds |
+| No connection | .offline | Thin bar at the top |
+| Two stops | .legs | From and to, joined by a line |
+
+Loading shows grey shapes (`skeleton`), errors show next to what caused them, and all motion stops for people who ask their device to reduce it.
+
+**Wide screens and phones held sideways:** the passenger and driver maps fill the screen and everything else sits in a panel on the left.
 
 ## 6. Content and language
 

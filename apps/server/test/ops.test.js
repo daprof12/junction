@@ -12,6 +12,7 @@ import { Documents } from '../src/documents.js';
 import { Pool } from '../src/pool.js';
 import { Ops } from '../src/ops.js';
 import { PartnerHub } from '../src/partners.js';
+import { createReports } from '../src/reports.js';
 import { createStore } from '../src/store.js';
 import { createApp, sign } from '../src/server.js';
 import { PLACES, demoPartners } from '../src/demo.js';
@@ -127,4 +128,57 @@ test('HTTP: operations screens need the admin key; a suspended partner API is re
   } finally {
     server.close();
   }
+});
+
+test('live trips and the dashboard know a ride, a shared seat and a delivery apart', () => {
+  const w = world();
+  const pool = new Pool(w.platform, () => ({ name: 'Chi' }));
+  const reports = createReports({ platform: w.platform, accounts: new Accounts(), fleet: w.fleet });
+  const d = w.driver();
+  const ride = w.book('r1');
+  w.platform.respond(d.id, ride.id, true);
+  const quote = w.platform.quote('r2', { pickup: at.wuse2, dropoff: at.jabi, mode: 'delivery', weightKg: 2 });
+  const option = quote.options.find((x) => x.vehicleClass === 'economy') ?? quote.options[0];
+  const parcel = w.platform.createOrder('r2', { quoteId: quote.id, optionId: option.optionId, parcel: { description: 'Shoes', recipientName: 'Ada', recipientPhone: '08031234567', noProhibitedItems: true } }, 'p');
+  const sharer = w.driver({ plate: 'OP-2' });
+  w.platform.setPresence(sharer.id, { online: true, location: at.wuse2, shared: true });
+  const seat = pool.request('r3', { pickup: at.wuse2, dropoff: at.airport, vehicleClass: 'economy' }, 's');
+  const live = w.ops.live();
+  const kinds = Object.fromEntries(live.trips.map((t) => [t.id, [t.type, t.vehicleClass]]));
+  assert.deepEqual(kinds[ride.id], ['ride', 'economy']);
+  assert.deepEqual(kinds[parcel.id], ['delivery', option.vehicleClass]); // known before any driver has it
+  assert.equal(kinds[seat.id][0], 'shared');
+  assert.deepEqual(live.drivers.map((x) => x.takes.includes('shared')).sort(), [false, true]);
+  const today = reports.today();
+  assert.deepEqual(today.kinds.ride, { waiting: 0, underway: 1, completed: 0 });
+  assert.deepEqual(today.kinds.delivery, { waiting: 1, underway: 0, completed: 0 });
+  assert.deepEqual(today.kinds.shared, { waiting: 1, underway: 0, completed: 0 });
+});
+
+test('today is set beside yesterday up to the same minute, on Nigerian days', () => {
+  const w = world();
+  const reports = createReports({ platform: w.platform, accounts: new Accounts(), fleet: w.fleet });
+  const d = w.driver();
+  const finish = (rider) => {
+    w.platform.setPresence(d.id, { online: true, location: at.wuse2 });
+    const o = w.book(rider);
+    w.platform.respond(d.id, o.id, true);
+    w.platform.arrived(d.id, o.id);
+    w.platform.start(d.id, o.id, o.pin);
+    w.platform.complete(d.id, o.id);
+    return o;
+  };
+  const day = (hhmm, date = '01') => { w.clock.t = Date.parse(`2026-12-${date}T${hhmm}:00+01:00`); };
+  day('08:15');
+  finish('r1');
+  day('18:00'); // later in the day than "now" tomorrow
+  finish('r2');
+  day('00:30', '02'); // still 1 December in UTC
+  const early = finish('r3');
+  day('09:00', '02');
+  const { now, before, hours, hoursBefore, hour } = reports.today();
+  assert.deepEqual([now.booked, now.completed, now.faresKobo], [1, 1, early.fareKobo]);
+  assert.ok(now.feesKobo > 0);
+  assert.deepEqual([before.booked, before.completed], [1, 1]);
+  assert.deepEqual([hours[0], hoursBefore[8], hoursBefore[18], hour], [1, 1, 1, 9]);
 });

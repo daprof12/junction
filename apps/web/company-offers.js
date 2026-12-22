@@ -1,4 +1,5 @@
 // What an owner offers drivers: the work plans they apply to, and bonuses on top.
+import { ask } from '/confirm.js';
 import { board, button, card, el, empty, h2, modal, naira, p, row } from '/common.js';
 import { termsLink } from '/plans.js';
 import { choices, field, planTerms } from '/widgets.js';
@@ -195,6 +196,7 @@ function payAward(a) {
     p('Pay the driver first, then enter the reference of that payment.', 'muted'), ...field('aref', 'Payment reference', ref),
     box.act('Mark as paid', async () => {
       need(ref.value.trim(), 'Enter the payment reference');
+      if (!(await ask({ title: `Did you pay ${a.driverName}?`, danger: false, glyph: 'Wallet', text: 'They are told the bonus is paid.', facts: [['Amount', naira(a.amountKobo)], ['Reference', ref.value.trim()]], yes: 'Yes, paid', no: 'Not yet' }))) return;
       await send(`/v1/company/awards/${a.id}/pay`, { ref: ref.value.trim() });
       box.close();
     }, 'primary'));

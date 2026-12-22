@@ -1,4 +1,5 @@
 // The owner's cars: what each one is doing and bringing in, its papers, its faults and its photos.
+import { ask } from '/confirm.js';
 import { board, button, card, el, empty, h2, modal, naira, p, row } from '/common.js';
 import { carPicture, colourPicker, makePicker, CLASS_NAMES, FUEL_NAMES, SIDE_NAMES } from '/car.js';
 import { carFile, choices, field, filePreview, needChecks, needsText } from '/widgets.js';
@@ -50,7 +51,7 @@ function showCar(box, id) {
   const [label, kind] = statusOf(v);
   const step = (text, build, className) => box.act(text, () => box.push(text, ...build()), className);
   box.show(v.plate,
-    el('div', { className: 'carstage' }, photo ? carFile(app.token, v.id, photo) : carPicture(v.vehicleClass, v.color)),
+    el('div', { className: 'carstage' }, photo ? carFile(app.token, v.id, photo) : carPicture(v.vehicleClass, v.color, null, v.model)),
     el('div', { className: 'itemhead' }, el('strong', { textContent: carTitle(v) }), badge(label, kind)),
     v.offRoad ? p(v.offRoad.reason, 'warn') : null, ...carFlags(d, v).map((text) => p(text, 'warn')),
     v.managed ? p('Our team runs this car for you. See Junction service.', 'muted') : null,
@@ -78,6 +79,7 @@ function showCar(box, id) {
     mine ? step('Add photo or video', () => photoStep(box, v, again), 'primary') : null,
     mine ? step('Edit details', () => editStep(box, v, again)) : null,
     mine ? (v.offRoad ? box.act('Put back on the road', async () => {
+      if (!(await ask({ title: `Is ${v.plate} fit to drive?`, text: 'The driver can go online with it and rent starts again.', yes: 'Yes, put it back', danger: false, glyph: 'car' }))) return;
       await send(`/v1/company/vehicles/${v.id}/off-road`, { off: false });
       await again();
     }) : step('Take off the road', () => offRoadStep(box, v, driver, again))) : null,
@@ -154,7 +156,7 @@ export function carCard(d, v) {
   const money = app.extra.report?.cars.find((c) => c.vehicleId === v.id);
   const flags = carFlags(d, v);
   const node = card(
-    el('div', { className: 'carstage' }, photo ? carFile(app.token, v.id, photo) : carPicture(v.vehicleClass, v.color)),
+    el('div', { className: 'carstage' }, photo ? carFile(app.token, v.id, photo) : carPicture(v.vehicleClass, v.color, null, v.model)),
     el('div', { className: 'itemhead' }, el('button', { type: 'button', className: 'rowlink', textContent: v.plate, onclick: () => openCar(v.id) }), badge(label, kind)),
     p([carTitle(v), driver?.name].filter(Boolean).join(' · '), 'muted'),
     money ? el('p', { className: 'under' }, el('span', { textContent: naira(money.receivedKobo) }), el('span', { textContent: 'last 30 days' })) : null,

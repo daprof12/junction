@@ -43,14 +43,15 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
 
   // A notification to every device the user turned them on for. It never holds up the request.
   // place: the part of the app a tap opens, such as 'car'.
-  function notify(kind, to, title, body, place = '') {
+  // type: ride, trip, message, call or news. The person chooses a sound for each.
+  function notify(kind, to, title, body, place = '', type = 'news') {
     // A team member who has been switched off is told nothing more.
     if (kind === 'staff' && !people.staff().some((x) => x.id === to)) return Promise.resolve();
     const sends = [...state.subs.values()].filter((s) => s.kind === kind && s.to === to).map(async (s) => {
       // Nor is someone removed from a company's team.
       if (kind === 'company' && s.actor && !accounts.team(to).some((t) => t.phone === s.actor)) return state.subs.delete(s.endpoint);
       try {
-        if (!(await push(s, { title, body: body.slice(0, 160), url: `${PAGES[kind]}${place && `#${place}`}` }, keys(), now()))) state.subs.delete(s.endpoint);
+        if (!(await push(s, { title, body: body.slice(0, 160), url: `${PAGES[kind]}${place && `#${place}`}`, type }, keys(), now()))) state.subs.delete(s.endpoint);
       } catch (e) {
         console.warn(`Notification not sent: ${e.message}`);
       }
@@ -159,19 +160,20 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
 
     // Ride events worth waking a phone for. Called on every tick; each is sent once.
     watch(sent) {
-      const once = (key, kind, to, title, body) => {
+      const once = (key, kind, to, title, body, type) => {
         if (sent.has(key)) return;
         sent.add(key);
-        notify(kind, to, title, body);
+        notify(kind, to, title, body, '', type);
       };
       for (const o of platform.orders.values()) {
-        if (o.offer) once(`offer:${o.id}:${o.offer.driverId}`, 'driver', o.offer.driverId, 'New request', `Pickup: ${o.pickup.label ?? 'see the app'}`);
-        if (o.state === 'ACCEPTED') once(`accepted:${o.id}`, 'rider', o.riderId, 'Your driver is coming', 'Open Junction to follow the car.');
-        if (o.state === 'ARRIVED') once(`arrived:${o.id}`, 'rider', o.riderId, 'Your driver has arrived', 'Meet them at the pickup point.');
+        if (o.offer) once(`offer:${o.id}:${o.offer.driverId}`, 'driver', o.offer.driverId, 'New request', `Pickup: ${o.pickup.label ?? 'see the app'}`, 'ride');
+        if (o.state === 'ACCEPTED') once(`accepted:${o.id}:${o.driverId}`, 'rider', o.riderId, 'Your driver is coming', 'Open Junction to follow the car.', 'trip');
+        if (o.state === 'ARRIVED') once(`arrived:${o.id}:${o.driverId}`, 'rider', o.riderId, 'Your driver has arrived', 'Meet them at the pickup point.', 'trip');
+        if (o.state === 'NO_DRIVER' && now() - o.searchSince < HOUR) once(`none:${o.id}`, 'rider', o.riderId, 'No driver found', 'Open Junction to try again or change your price.', 'trip');
       }
       for (const i of platform.incidents) {
         const safety = people.staff().filter((s) => !s.role || staff.areasOf(s).includes('safety'));
-        if (i.status === 'OPEN') for (const s of safety) once(`sos:${i.id}:${i.presses ?? 1}:${s.id}`, 'staff', s.id, 'SOS alert', 'Open the operations desk now.');
+        if (i.status === 'OPEN') for (const s of safety) once(`sos:${i.id}:${i.presses ?? 1}:${s.id}`, 'staff', s.id, 'SOS alert', 'Open the operations desk now.', 'sos');
       }
     },
   });

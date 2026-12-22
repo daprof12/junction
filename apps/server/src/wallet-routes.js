@@ -19,6 +19,14 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
   if (path.startsWith('/v1/admin/')) {
     const who = session(req, 'admin');
     const note = (action, kind, id, detail = '', reason = '') => fleet.audit.push({ action, kind, id, reason, detail, at: platform.now(), by: who.name });
+    // Large amounts need two people. The first approval moves nothing.
+    const firstOfTwo = (entryId) => {
+      const entry = wallet.entries.get(entryId);
+      const [kind, id] = entry.owner.split(':');
+      note(`gave the first approval of a ${entry.type === 'topup' ? 'top-up' : 'withdrawal'} for`, kind, id, `₦${Math.abs(entry.amountKobo) / 100}`);
+      save();
+      return { waiting: true };
+    };
     if (route === 'GET /v1/admin/identity') {
       return wallet.identityRequests().map((r) => ({ ...r, account: nameOf(r.kind, r.id), document: slip(r.kind, r.id) }));
     }
@@ -43,22 +51,19 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
       });
       return { ...board, gateway: paystack ? { test: paystack.test } : null };
     }
-    if (route === 'POST /v1/admin/wallets/settings') {
-      const saved = wallet.configure(body);
-      note('changed wallet settings for', 'wallets', null, `debt limit ₦${saved.limitKobo / 100}, company commission ${saved.companyFeeBps / 100}%`);
-      return saved;
-    }
     if ((m = match(/^\/v1\/admin\/wallets\/entries\/([\w-]+)$/))) {
-      const entry = wallet.decide(m[1], body, who.name);
+      const entry = wallet.decide(m[1], body, who);
+      if (!entry) return firstOfTwo(m[1]);
       const [kind, id] = entry.owner.split(':');
-      note(`${entry.status === 'REJECTED' ? 'rejected' : 'confirmed'} a ${entry.type === 'topup' ? 'top-up' : 'withdrawal'} for`, kind, id, entry.ref);
+      note(`${entry.status === 'REJECTED' ? 'rejected' : 'confirmed'} a ${{ topup: 'top-up', withdrawal: 'withdrawal', payment: 'payment' }[entry.type] ?? 'correction'} for`, kind, id, [entry.ref, entry.first && `first approved by ${entry.first.name}`].filter(Boolean).join(' · '));
       return { ok: true };
     }
     // Pays a withdrawal from our Paystack balance. Marked as sending first, so it cannot go twice.
     if ((m = match(/^\/v1\/admin\/wallets\/entries\/([\w-]+)\/(send|check|otp)$/))) {
       const [, entryId, action] = m;
       const gateway = online();
-      const entry = action === 'send' ? wallet.beginTransfer(entryId) : wallet.transferOf(entryId);
+      const entry = action === 'send' ? wallet.beginTransfer(entryId, who) : wallet.transferOf(entryId);
+      if (!entry) return firstOfTwo(entryId);
       const [kind, id] = entry.owner.split(':');
       save();
       let result;
@@ -79,9 +84,10 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
     }
     if ((m = match(/^\/v1\/admin\/wallets\/(rider|driver|company)\/([\w-]+)\/(payment|adjust)$/))) {
       const [, kind, id, action] = m;
-      const entry = action === 'payment' ? wallet.payment(kind, id, body, who.name) : wallet.adjust(kind, id, body, who.name);
-      note(action === 'payment' ? 'recorded a payment from' : 'adjusted the wallet of', kind, id, `₦${entry.amountKobo / 100}${entry.ref ? ` · ${entry.ref}` : ''}`, action === 'adjust' ? entry.note : '');
-      return { ok: true };
+      const entry = action === 'payment' ? wallet.payment(kind, id, body, who) : wallet.adjust(kind, id, body, who);
+      const second = entry.status === 'REVIEW';
+      note(second ? (action === 'payment' ? 'asked for a second approval of a payment from' : 'asked for a second approval of a correction for') : action === 'payment' ? 'recorded a payment from' : 'adjusted the wallet of', kind, id, `₦${entry.amountKobo / 100}${entry.ref ? ` · ${entry.ref}` : ''}`, action === 'adjust' ? entry.note : '');
+      return { ok: true, waiting: second };
     }
     throw new AppError(404, 'not_found', 'Not found');
   }

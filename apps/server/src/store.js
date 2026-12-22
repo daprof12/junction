@@ -16,7 +16,7 @@ const FIELDS = {
   platform: ['drivers', 'orders', 'idem', 'ledger', 'incidents', 'tariff', 'partnerSettings'],
   fleet: ['companies', 'vehicles', 'plans', 'applications', 'contracts', 'tickets', 'faults', 'disagreements', 'notes', 'audit', 'activity'],
   campaigns: ['all', 'progress', 'awards'],
-  accounts: ['accounts', 'deleted'],
+  accounts: ['accounts', 'deleted', 'ended', 'endedAll'],
   documents: ['items', 'media', 'avatars'],
   trips: ['disputes'],
   pool: ['groups', 'avoid'],
@@ -26,6 +26,7 @@ const FIELDS = {
   staff: ['members', 'suspensions', 'roles', 'profiles'],
   integrations: ['apps', 'events', 'seq'],
   wallet: ['entries', 'settings', 'banks', 'identities', 'pins'],
+  settings: ['saved', 'changed'],
 };
 // Companies managed here. Connected partners and their secrets come from configuration.
 const COMPANIES = 'managed_companies';
@@ -146,6 +147,11 @@ export function createStore(path, parts) {
       return true;
     },
     save,
+    // A copy of everything as it is now, in a file of its own.
+    copyTo(target) {
+      save();
+      db.prepare('VACUUM INTO ?').run(target);
+    },
     close: () => db.close(),
   };
 }

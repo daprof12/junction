@@ -3,7 +3,7 @@
 // read again and a notification. It hangs on the action itself, so it is told however it was done.
 const naira = (kobo) => `₦${(kobo / 100).toLocaleString('en-NG', { maximumFractionDigits: 2 })}`;
 
-export function createNews({ platform, fleet, managed, staff, messaging, settling }) {
+export function createNews({ platform, fleet, managed, staff, messaging, settling, pool, calls }) {
   // before(args) can remember how things stood; then(result, args, remembered) tells the news.
   const after = (target, name, then, before = () => null) => {
     const original = target[name].bind(target);
@@ -226,5 +226,23 @@ export function createNews({ platform, fleet, managed, staff, messaging, settlin
     if (!message) return;
     if (role !== t.role) messaging.notify(t.role, t.userId, role === 'company' ? firm(t.companyId) : 'Junction support', about(t));
     else if (t.companyId) messaging.notify('company', t.companyId, nameOf(t.userId), about(t));
+  });
+
+  // ---- during a ride: the phone may be in a pocket ----
+  // Everyone else in the car, or the one other person.
+  after(pool, 'say', (r, [role, order, words]) => {
+    const text = String(words).trim();
+    const together = order.shared ? pool.inCar(order) : [order];
+    for (const o of together) if (role === 'driver' || o.riderId !== order.riderId) messaging.notify('rider', o.riderId, role === 'driver' ? 'Your driver' : 'Someone in your car', text, '', 'message');
+    if (role !== 'driver') messaging.notify('driver', order.driverId, 'Your passenger', text, '', 'message');
+  });
+  after(calls, 'start', (r, [order, role]) => (role === 'rider'
+    ? messaging.notify('driver', order.driverId, 'Your passenger is calling', 'Open Junction to answer.', '', 'call')
+    : messaging.notify('rider', order.riderId, 'Your driver is calling', 'Open Junction to answer.', '', 'call')));
+  after(platform, 'riderCancel', (o) => o.driverId && messaging.notify('driver', o.driverId, 'Ride cancelled', 'The passenger cancelled. You are free for the next request.', '', 'trip'));
+  after(platform, 'driverCancel', (o) => messaging.notify('rider', o.riderId, 'Your driver cancelled', 'We are looking for another driver.', '', 'trip'));
+  after(platform, 'adminCancel', (o) => {
+    messaging.notify('rider', o.riderId, 'Ride cancelled', 'Junction cancelled this ride. Open the app for details.', '', 'trip');
+    if (o.driverId) messaging.notify('driver', o.driverId, 'Ride cancelled', 'Junction cancelled this ride.', '', 'trip');
   });
 }

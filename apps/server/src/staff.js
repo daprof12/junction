@@ -17,6 +17,8 @@ export const AREAS = {
   pricing: 'Change prices',
   partners: 'Partner apps and company integrations',
   audit: 'Read the audit log',
+  reports: 'See reports',
+  settings: 'Change platform settings',
   staff: 'Manage the team and roles',
 };
 
@@ -25,7 +27,7 @@ export const STAFF_ROLES = {
   verifier: { label: 'Verification officer', areas: ['verify', 'users'] },
   safety: { label: 'Safety and support', areas: ['safety', 'users', 'suspend', 'messages'] },
   fleet: { label: 'Fleet manager', areas: ['fleet_view', 'fleet', 'messages'] },
-  finance: { label: 'Finance', areas: ['fleet_view', 'money', 'pricing'] },
+  finance: { label: 'Finance', areas: ['fleet_view', 'money', 'pricing', 'reports'] },
 };
 
 export const OWNER = { id: 'ops', name: 'Owner key', role: 'admin', version: 0 };
@@ -38,12 +40,15 @@ export function areaFor(method, path) {
   // Photos of a car or a receipt serve two kinds of work, so the route itself checks which.
   if (path.startsWith('/v1/contracts/')) return null;
   if (path.startsWith('/v1/care-photos/')) return 'fleet_view';
-  // Every team member has their own inbox and notifications.
-  if (/^\/v1\/(inbox|push)(\/|$)|^\/v1\/me\/avatar(\/remove)?$/.test(path)) return null;
+  // Every team member has their own inbox and notifications, and may sign out.
+  if (/^\/v1\/(inbox|push|session)(\/|$)|^\/v1\/me\/avatar(\/remove)?$/.test(path)) return null;
   if (!path.startsWith('/v1/admin/')) return 'staff';
   const rest = path.replace(/^\/v1\/admin\//, '');
   const write = method !== 'GET';
   if (/^(me(\/(profile|key))?|notifications(\/read)?|overview|live)$/.test(rest)) return null;
+  // Settings and search cover several kinds of work, so the routes check each part.
+  if (/^(settings(\/[\w-]+)*|search)$/.test(rest)) return null;
+  if (rest === 'reports') return 'reports';
   if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
   if (/^(incidents|disputes|disagreements|trips)(\/|$)/.test(rest)) return 'safety';
   // Reading the list is open to two kinds of work, so the route itself checks which.
@@ -80,6 +85,7 @@ export class Staff {
     this.suspensions = new Map(); // "rider:id" or "driver:id" -> { phone, reason, at, by }
     this.profiles = new Map(); // staff id -> { phone, email, seenAt }, for the owner key too
     this.phoneOf = () => null;
+    this.keyDays = () => 0; // how long an access key works; 0 is for ever
   }
 
   // ---- roles ----
@@ -125,8 +131,10 @@ export class Staff {
   }
 
   // ---- the team ----
-  #public({ id, name, role, active, createdAt, lastSignIn }) {
-    return { id, name, role, roleLabel: this.role(role)?.label ?? 'No role', areas: this.areasOf({ role }), active, createdAt, lastSignIn, phone: this.profile(id).phone ?? '', email: this.profile(id).email ?? '' };
+  #public(member) {
+    const { id, name, role, active, createdAt, lastSignIn } = member;
+    const ends = this.keyEnds(member);
+    return { keyEnds: Number.isFinite(ends) ? ends : null, id, name, role, roleLabel: this.role(role)?.label ?? 'No role', areas: this.areasOf({ role }), active, createdAt, lastSignIn, phone: this.profile(id).phone ?? '', email: this.profile(id).email ?? '' };
   }
 
   list() {
@@ -165,7 +173,7 @@ export class Staff {
   // The key is returned once. Only its hash is kept.
   #issue(member) {
     const secret = newSecret();
-    Object.assign(member, { keyHash: hash(secret), version: (member.version ?? 0) + 1 });
+    Object.assign(member, { keyHash: hash(secret), keyAt: this.platform.now(), version: (member.version ?? 0) + 1 });
     return `jn_${secret}`;
   }
 
@@ -194,15 +202,21 @@ export class Staff {
   signIn(key) {
     const secret = String(key ?? '').trim().replace(/^jn_/, '');
     const found = [...this.members.values()].find((m) => m.active && m.keyHash === hash(secret));
+    if (found && this.keyEnds(found) <= this.platform.now()) throw new AppError(401, 'key_expired', 'Your access key has run out. Ask an administrator for a new one.');
     if (found) found.lastSignIn = this.platform.now();
     return found ?? null;
+  }
+
+  keyEnds(member) {
+    const days = this.keyDays();
+    return days ? (member.keyAt ?? member.createdAt) + days * 86_400_000 : Infinity;
   }
 
   // Looked up on every request, so changes take effect at once.
   session(id, version) {
     if (id === OWNER.id) return OWNER;
     const member = this.members.get(id);
-    return member?.active && String(member.version) === version ? member : null;
+    return member?.active && String(member.version) === version && this.keyEnds(member) > this.platform.now() ? member : null;
   }
 
   // ---- riders and drivers ----

@@ -49,10 +49,10 @@ test('trip fees are owed until a payment is entered, once per bank reference', (
   const order = finish(book());
   const fees = order.fareKobo - order.split.driverNet;
   assert.equal(wallet.balance('driver', d.id), -fees);
-  wallet.payment('driver', d.id, { amountKobo: fees, ref: 'BANK-1' }, 'Femi');
+  wallet.payment('driver', d.id, { amountKobo: fees, ref: 'BANK-1' }, { id: 'f', name: 'Femi' });
   assert.equal(wallet.balance('driver', d.id), 0);
-  assert.throws(() => wallet.payment('driver', d.id, { amountKobo: 100, ref: 'BANK-1' }, 'Femi'), { code: 'duplicate' });
-  assert.throws(() => wallet.payment('driver', d.id, { amountKobo: -100, ref: 'BANK-2' }, 'Femi'), { code: 'bad_amount' });
+  assert.throws(() => wallet.payment('driver', d.id, { amountKobo: 100, ref: 'BANK-1' }, { id: 'f', name: 'Femi' }), { code: 'duplicate' });
+  assert.throws(() => wallet.payment('driver', d.id, { amountKobo: -100, ref: 'BANK-2' }, { id: 'f', name: 'Femi' }), { code: 'bad_amount' });
   assert.equal(wallet.statement('driver', d.id).lines.length, 2);
 });
 
@@ -63,7 +63,7 @@ test('a driver over the debt limit cannot go online until some is paid', () => {
   platform.setPresence(d.id, { online: false });
   wallet.configure({ limitKobo: 100, companyFeeBps: 500 });
   assert.throws(() => platform.setPresence(d.id, { online: true }), { code: 'blocked' });
-  wallet.payment('driver', d.id, { amountKobo: -wallet.balance('driver', d.id), ref: 'BANK-3' }, 'Femi');
+  wallet.payment('driver', d.id, { amountKobo: -wallet.balance('driver', d.id), ref: 'BANK-3' }, { id: 'f', name: 'Femi' });
   platform.setPresence(d.id, { online: true });
 });
 
@@ -73,12 +73,12 @@ test('a withdrawal cannot exceed the balance and is paid once', () => {
   ready(wallet, 'driver', d.id);
   const take = (amountKobo) => wallet.withdraw('driver', d.id, { amountKobo, pin: '4826' });
   assert.throws(() => take(10_000), { code: 'insufficient' });
-  assert.throws(() => wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add' }, 'Femi'), { code: 'missing_field' });
-  wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add', note: 'Airport bonus' }, 'Femi');
+  assert.throws(() => wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add' }, { id: 'f', name: 'Femi' }), { code: 'missing_field' });
+  wallet.adjust('driver', d.id, { amountKobo: 50_000, direction: 'add', note: 'Airport bonus' }, { id: 'f', name: 'Femi' });
   const w = take(50_000);
   assert.throws(() => take(10_000), { code: 'insufficient' });
-  wallet.decide(w.id, { approve: true, ref: 'BANK-4' }, 'Femi');
-  assert.throws(() => wallet.decide(w.id, { approve: true, ref: 'BANK-5' }, 'Femi'), { code: 'bad_state' });
+  wallet.decide(w.id, { approve: true, ref: 'BANK-4' }, { id: 'f', name: 'Femi' });
+  assert.throws(() => wallet.decide(w.id, { approve: true, ref: 'BANK-5' }, { id: 'f', name: 'Femi' }), { code: 'bad_state' });
   assert.equal(wallet.balance('driver', d.id), 0);
 });
 
@@ -127,7 +127,7 @@ test('money added counts only once finance has seen it, and a wallet ride needs 
   const top = wallet.topUp('rider', 'r1', { amountKobo: 1_000_000, ref: 'TRF-1' });
   assert.equal(wallet.balance('rider', 'r1'), 0);
   assert.throws(() => walletRide(platform), { code: 'insufficient' });
-  wallet.decide(top.id, { approve: true }, 'Femi');
+  wallet.decide(top.id, { approve: true }, { id: 'f', name: 'Femi' });
   const order = walletRide(platform);
   assert.equal(wallet.available('rider', 'r1'), 1_000_000 - order.fareKobo, 'held while riding');
   ready(wallet, 'rider', 'r1');
@@ -136,7 +136,7 @@ test('money added counts only once finance has seen it, and a wallet ride needs 
   assert.equal(wallet.balance('rider', 'r1'), 1_000_000 - order.fareKobo);
   assert.equal(wallet.balance('driver', d.id), order.split.driverNet, 'the driver is paid the fare less our commission');
   const back = wallet.withdraw('rider', 'r1', { amountKobo: wallet.balance('rider', 'r1'), pin: '4826' });
-  wallet.decide(back.id, { approve: false }, 'Femi');
+  wallet.decide(back.id, { approve: false }, { id: 'f', name: 'Femi' });
   assert.equal(wallet.balance('rider', 'r1'), 1_000_000 - order.fareKobo, 'turned down: the money comes back');
 });
 
@@ -146,7 +146,7 @@ test('our commission is taken from the car owner share, collected from wallet fa
   const d = driver('R-2');
   fleet.vehicles.set('v1', { id: 'v1', companyId: company.id, plate: 'R-2' });
   fleet.contracts.set('c1', { id: 'c1', companyId: company.id, driverId: d.id, vehicleId: 'v1', status: 'ACTIVE', startedAt: platform.now() - 1, endedAt: null, paidKobo: 0, commissionKobo: 0, payments: [], terms: { type: 'commission', commissionBps: 2000 } });
-  wallet.payment('rider', 'r1', { amountKobo: 1_000_000, ref: 'TRF-2' }, 'Femi');
+  wallet.payment('rider', 'r1', { amountKobo: 1_000_000, ref: 'TRF-2' }, { id: 'f', name: 'Femi' });
   const order = finish(walletRide(platform));
   const share = Math.floor(order.fareKobo * 0.2);
   const ourCut = Math.floor(share * 0.05);

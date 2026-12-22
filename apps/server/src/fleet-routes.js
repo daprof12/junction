@@ -3,7 +3,7 @@
 import { AppError } from './domain.js';
 import { checkAccepted, workTerms } from './work-terms.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, guarded, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling, reports }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -12,7 +12,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     const company = fleet.registerCompany(body);
     return { token: tokenFor('company', company.id), company };
   }
-  if (route === 'POST /v1/admin/session') return { token: signInStaff(body.key) };
+  if (route === 'POST /v1/admin/session') return { token: guarded(req, 'desk', () => signInStaff(body.key)) };
 
   if (path.startsWith('/v1/admin/')) {
     const who = session(req, 'admin');
@@ -21,10 +21,12 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       // Each person is sent only what their role covers.
       const queue = may('verify') ? fleet.reviewQueue() : { companies: [], drivers: [] };
       return {
-        ...queue,
+        ...queue, today: reports.today(),
         incidents: may('safety') ? safety.list() : [],
         // What a company and its driver say to each other is not a request to us.
-        tickets: may('safety') ? [...fleet.tickets.values()].filter((t) => !t.direct) : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
+        tickets: may('safety') ? [...fleet.tickets.values()].filter((t) => !t.direct) : [], 
+        // Decisions only. Who signed in or looked at what is in the audit log itself.
+        audit: may('audit') ? fleet.audit.filter((a) => !/^(signed in|viewed)/.test(a.action)).slice(-6) : [], disputes: may('safety') ? trips.disputeQueue() : [],
         disagreements: may('safety') ? settling.queue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };

@@ -1,4 +1,5 @@
 // Operations: the cars and drivers our team manages, and the insurers and workshops behind them.
+import { ask } from '/confirm.js';
 import { api, button, el, h2, naira, p, row } from '/common.js';
 import { planTerms, signUpRows } from '/widgets.js';
 import { SIDES, depositCard, depositForm, disagreementCard, recordCard, recordForm } from '/handover.js';
@@ -87,6 +88,7 @@ export async function fleetScreen(token, saved) {
       a.freeCars.length ? car : p('Take over a free car first.', 'warn'), x.verified ? null : p('Their identity must be checked before they get a car.', 'warn'), ...(a.freeCars.length && x.verified ? form.nodes : []),
       footbar(confirmed(sheet, 'Decline', { note: `${x.name} is told the application was not accepted.`, yes: 'Decline applicant' }, () => run(sheet, path, { approve: false }, `${x.name} declined`)),
         a.freeCars.length && x.verified ? sheet.act('Approve and give car', async () => {
+          if (!(await ask({ title: `Give this car to ${x.name}?`, danger: false, glyph: 'car', text: 'A contract starts now on the terms they accepted.', facts: [['Car', car.selectedOptions?.[0]?.textContent ?? car.value], ['Plan', x.title]], yes: 'Give the car' }))) return;
           await send(path, { approve: true, vehicleId: car.value, handover: form.read() });
           const now = form.pictures.any() ? (await api('/v1/admin/fleet', { token })).cars.find((c) => c.id === car.value) : null;
           await withPhotos(sheet, form, now?.contract.contractId, 'given', `${x.name} approved`);

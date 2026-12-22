@@ -1,9 +1,13 @@
+import { ask } from '/confirm.js';
+import { allowed, follow, keepAwake, whereAmI } from '/gps.js';
 import { $, api, button, card, el, empty, h2, naira, p, render, row, menu, screenRow, stats, modal } from '/common.js';
+import { installMenu } from '/install.js';
+import { config, noticeBar } from '/config.js';
 import { carName } from '/car.js';
 import { callKit } from '/call.js';
-import { alertFor, alertOn, alertReady, setAlert } from '/alert.js';
-import { icon } from '/icons.js';
-import { createMap } from '/map.js';
+import { RIDE_WORDS, alertChoice, alertOnce, alertReady, ringFor } from '/alert.js';
+import { openSounds, soundsMenu } from '/sounds.js';
+import { createMap, distanceText, straightKm } from '/map.js';
 import { deleteAccount, documentsCard, driverContact, driverProfile } from '/profile.js';
 import { chatPanel, driverSharedCards } from '/shared.js';
 import { signUpForm } from '/signup.js';
@@ -15,7 +19,7 @@ import { driverCar } from '/care.js';
 import { cameBack } from '/wallet.js';
 import { ANSWER_DAYS, SIDES, askForm, canAsk, chargeCards, depositCard, disagreementCard, lossCard, recordCard, signForm, takeForm, transferCard } from '/handover.js';
 import { checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, WAYS, helpMenu, openSupport } from '/widgets.js';
-import { documentNotices, headerTools, openConversation, pushOff, supportNotices } from '/messaging.js';
+import { documentNotices, headerTools, openConversation, endSession, supportNotices } from '/messaging.js';
 
 let token = localStorage.getItem('driver');
 let signup = null; // proven phone, no driver profile yet
@@ -30,6 +34,7 @@ let terms = null; // the standard terms for rented and drive-to-own cars
 let skipped = null; // a passenger the driver chose not to rate
 let tools = null; // messages and notifications in the header
 let myName = ''; // as on the account, for signing
+let data = null; // the latest state, for the buttons that ask first
 let extra = { docs: [], tickets: [], car: null, campaigns: [], work: [] }; // what the bell needs beyond the driver's own state
 const rows = {}; // menu rows the bell can open
 
@@ -40,7 +45,8 @@ function drawMap(s) {
   if (!s) return;
   const d = s.driver;
   const job = s.offer ?? s.trip;
-  const me = d.lat ? { ref: d.ref, lat: d.lat, lng: d.lng, vehicleClass: d.vehicleClass, ev: d.ev, role: 'assigned', label: 'You' } : null;
+  const me = d.lat ? { ref: d.ref, lat: d.lat, lng: d.lng, vehicleClass: d.vehicleClass, ev: d.ev, model: d.model, color: d.color, brand: d.brand, role: 'assigned', label: 'You' } : null;
+  $('map').classList.toggle('low', s.trip?.state === 'ARRIVED'); // room for the PIN
   const stops = s.shared.stops.length ? s.shared.stops
     : s.shared.request ? [{ ...s.shared.request.pickup, type: 'pickup' }, { ...s.shared.request.dropoff, type: 'dropoff' }] : null;
   map.update({ vehicles: me ? [me] : [], me, stops, pickup: job?.pickup, dropoff: job?.dropoff, phase: s.offer ? 'OFFER' : s.trip?.state ?? 'IDLE' });
@@ -85,7 +91,28 @@ const breakdown = (fare, s) => [
   s.levy ? row('Government levy', `− ${naira(s.levy)}`) : null,
 ];
 
-const here = () => places.find((x) => x.id === place);
+// The phone's own location while it is known. Without it, the area they picked.
+let gps = null;
+let unfollow = null;
+let gpsNote = '';
+const here = () => gps ?? places.find((x) => x.id === place);
+const report = (point) => api('/v1/drivers/me/presence', { method: 'POST', token, body: { online: true, location: { lat: point.lat, lng: point.lng } } }).catch(() => {});
+function trackMe() {
+  if (unfollow) return;
+  unfollow = follow((point) => { gps = point; gpsNote = ''; report(point); }, (e) => { gps = null; gpsNote = e.message; stopTracking(); });
+}
+function stopTracking() { unfollow?.(); unfollow = null; gps = null; }
+async function goOnline() {
+  gpsNote = '';
+  try {
+    gps = await whereAmI();
+    trackMe();
+  } catch (e) {
+    gps = null;
+    gpsNote = e.message;
+  }
+  await post('/v1/drivers/me/presence', { online: true, location: here() });
+}
 
 function offerCard(o) {
   const node = card(
@@ -95,8 +122,8 @@ function offerCard(o) {
     o.requirements.length ? p(`Asked for: ${needsText(o.requirements)}`, 'muted') : null,
     el('div', { className: 'money', textContent: naira(o.split.driverNet) }),
     p('You receive', 'muted'),
-    p(o.pickupKm < 0.1 ? `Pickup right here: ${o.pickup.label}` : `Pickup ${o.pickupKm} km away: ${o.pickup.label}`),
-    p(`To ${o.dropoff.label} · ${o.km} km trip`),
+    el('ol', { className: 'legs' }, el('li', {}, el('strong', { textContent: o.pickup.label }), el('span', { className: 'muted', textContent: o.pickupKm < 0.1 ? 'Right here' : `${o.pickupKm} km away${o.pickupMinutes ? ` · about ${o.pickupMinutes} min` : ''}` })),
+      el('li', {}, el('strong', { textContent: o.dropoff.label }), el('span', { className: 'muted', textContent: `${o.km} km trip` }))),
     // The answer comes first: there are only seconds to give it.
     el('p', { id: 'countdown', className: 'warn' }),
     el('progress', { id: 'timer', max: 15, ariaLabel: 'Time left to answer' }),
@@ -112,46 +139,95 @@ function offerCard(o) {
   return node;
 }
 
+// A ride that goes away without the driver ending it was cancelled by someone else.
+const ENDS = ['complete', 'cancel'];
+const ended = new Set();
+let had = [];
+function step(id, name, body) {
+  if (ENDS.includes(name)) ended.add(id);
+  return post(`/v1/orders/${id}/${name}`, body).catch((e) => {
+    ended.delete(id); // a wrong code, for example: the ride goes on
+    throw e;
+  });
+}
+function cancelled(ids) {
+  if (had.some((id) => !ids.includes(id) && !ended.has(id))) {
+    alertOnce('trip');
+    $('error').textContent = 'A ride was cancelled. You are free for the next request.';
+  }
+  had = ids;
+}
+
+// A driver who is not yet there is asked, because the passenger is told or charged at once.
+const FAR_KM = 0.4;
+async function near(spot, what, go, t) {
+  const km = gps ? straightKm(gps, spot) : 0; // only the phone's own location can tell
+  const far = km > FAR_KM;
+  const sending = t?.mode === 'delivery';
+  if (what === 'arrived' && !far) return go();
+  const ok = await ask(what === 'arrived'
+    ? { title: 'Are you at the pickup point?', glyph: 'pin', text: `You look about ${distanceText(km)} away. The passenger is told to come out as soon as you say yes.`, yes: 'Yes, I am here', no: 'Not yet' }
+    : { title: far ? 'End the trip here?' : sending ? 'Package delivered?' : 'End the trip?', danger: far, glyph: far ? 'alert' : 'flag',
+      text: far ? `You look about ${distanceText(km)} from ${spot.label}. End it here only if the passenger asked to get out.` : t.payment === 'wallet' ? 'It is paid from their wallet. Collect nothing.' : 'Collect the money before they go.',
+      facts: [[t.payment === 'wallet' ? 'Paid from wallet' : `Collect by ${t.payment}`, naira(t.fareKobo)]], yes: far ? 'End it here' : sending ? 'Delivered' : 'End trip', no: 'Not yet' });
+  return ok ? go() : undefined;
+}
+const dropTrip = (name) => ask({
+  title: 'Cancel this trip?', text: `${name || 'The passenger'} is matched with another driver. Cancelling often lowers how soon you are asked.`, yes: 'Cancel trip', no: 'Keep the trip',
+  reasons: ['The passenger is not here', 'The passenger asked me to cancel', 'My car has a problem', 'I cannot reach the pickup point', 'I do not feel safe'],
+});
+
 function tripCards(t) {
   const pin = el('input', { inputMode: 'numeric', maxLength: 4, autocomplete: 'off' });
-  const act = (name, body) => post(`/v1/orders/${t.id}/${name}`, body);
+  const act = (name, body) => step(t.id, name, body);
   const sending = t.mode === 'delivery';
   const code = el('input', { inputMode: 'numeric', maxLength: 4, autocomplete: 'off' });
+  // The next step stays at the bottom of the screen, beside the help button, so neither covers the other.
+  const next = t.state === 'ACCEPTED' ? button('I have arrived', () => near(t.pickup, 'arrived', () => act('arrived')), 'primary')
+    : t.state === 'ARRIVED' ? button(sending ? 'Package collected' : 'Start trip', () => { if (!/^\d{4}$/.test(pin.value.trim())) { pin.focus(); throw new Error(sending ? 'Ask the sender for the 4-digit PIN' : 'Ask the passenger for their 4-digit PIN'); } return act('start', { pin: pin.value.trim() }); }, 'primary')
+      : button(sending ? 'Confirm delivery' : 'Complete trip', () => near(t.dropoff, 'complete', () => act('complete', { code: code.value }), t), 'primary');
   const title = sending
     ? { ACCEPTED: 'Go to the sender', ARRIVED: 'Collect the package', IN_PROGRESS: 'Deliver the package' }
-    : { ACCEPTED: 'Go to pickup', ARRIVED: 'Waiting for rider', IN_PROGRESS: 'Trip in progress' };
+    : { ACCEPTED: 'Go to pickup', ARRIVED: 'Waiting for your passenger', IN_PROGRESS: 'Trip in progress' };
   return [
-    // The next step comes before everything else, so it is on screen without scrolling.
     card(h2(title[t.state]),
+      ...(t.state === 'ARRIVED' ? field('pin', sending ? 'Sender’s pickup PIN' : 'Passenger’s 4-digit PIN', pin) : []),
       sending ? p(`${t.parcel.description} · ${t.parcel.payer} pays`) : null,
       sending ? p(`Recipient: ${t.parcel.recipientName}`) : null,
       p(t.state === 'IN_PROGRESS' ? `Drop off: ${t.dropoff.label}` : t.passenger ? `${sending ? 'Collect from' : 'Pick up'} ${t.passenger.name} at ${t.pickup.label}` : `Pickup: ${t.pickup.label}`),
       el('div', { className: 'money', textContent: naira(t.fareKobo) }),
       p(`${t.payment === 'wallet' ? 'Paid from wallet, collect nothing' : `Collect by ${t.payment}`} · from ${t.source}`, 'muted'),
-      t.state === 'ACCEPTED' ? button('I have arrived', () => act('arrived'), 'primary') : null,
-      ...(t.state === 'ARRIVED' ? [...field('pin', sending ? 'Sender’s pickup PIN' : 'Rider’s 4-digit PIN', pin), button(sending ? 'Package collected' : 'Start trip', () => act('start', { pin: pin.value }), 'primary')] : []),
       ...(t.state === 'IN_PROGRESS' && sending ? field('code', 'Recipient’s delivery code', code) : []),
-      t.state === 'IN_PROGRESS' ? button(sending ? 'Confirm delivery' : 'Complete trip', () => act('complete', { code: code.value }), 'primary') : null,
       t.state === 'IN_PROGRESS' ? mapsLink(t.dropoff, 'Navigate to drop-off') : mapsLink(t.pickup, 'Navigate to pickup'),
       call?.node,
       sending ? el('a', { className: 'button', textContent: 'Call recipient', href: `tel:${t.parcel.recipientPhone.replace(/ /g, '')}` }) : null,
       sending ? parcelMedia(token, t.id, t.parcel.media) : null,
     ),
-    card(
-      button('SOS – I need help', () => raiseSos(token, t.id), 'sos'),
-      t.state !== 'IN_PROGRESS' ? button('Cancel trip', async () => {
-        if (window.confirm('Cancel this trip? The passenger will be matched with another driver.')) await act('cancel');
-      }) : null,
-    ),
+    chat?.node,
+    t.state !== 'IN_PROGRESS' ? card(button('Cancel trip', async () => {
+      const reason = await dropTrip(t.passenger?.name);
+      if (reason) await act('cancel', { reason });
+    })) : null,
+    el('div', { className: 'actionbar trip' }, button('SOS', () => raiseSos(token, t.id), 'sos'), next),
   ];
 }
 
 const shared = {
   answer: (id, accept) => post(`/v1/drivers/me/offers/${id}`, { accept }),
-  order: (id, name, body) => post(`/v1/orders/${id}/${name}`, body),
+  // Ending or cancelling one passenger's ride asks first, as it does for a ride alone.
+  async order(id, name, body) {
+    const x = (data?.shared?.riders ?? []).find((r) => r.orderId === id);
+    if (name === 'cancel') {
+      const reason = await dropTrip(x?.name);
+      return reason ? step(id, name, { reason }) : undefined;
+    }
+    if (x && ['arrived', 'complete'].includes(name)) return near(name === 'arrived' ? x.pickup : x.dropoff, name, () => step(id, name, body), x);
+    return step(id, name, body);
+  },
 };
 
 function show(s) {
+  data = s;
   myName = s.driver.name;
   const d = s.driver;
   // The area picker follows the driver: a finished trip leaves them somewhere new.
@@ -164,8 +240,11 @@ function show(s) {
   const first = s.shared.riders[0]?.orderId ?? (s.trip?.chat ? s.trip.id : undefined);
   const other = s.trip?.mode === 'delivery' ? 'sender' : 'passenger';
   const own = !s.shared.riders.length && { title: `Message your ${other}`, hint: `Message to your ${other}`, quick: ['I am on my way', 'I am outside', 'I am stuck in traffic'] };
-  if (first && chat?.id !== first) chat = { id: first, ...chatPanel(token, first, own || undefined) };
-  if (!first) chat = null;
+  if (chat && chat.id !== first) {
+    chat.stop();
+    chat = null;
+  }
+  if (first && !chat) chat = { id: first, ...chatPanel(token, first, { ...own, home: () => tabTo('Home') }) };
   const callId = s.trip?.chat && !s.shared.riders.length ? s.trip.id : null;
   if (call && call.id !== callId) {
     call.stop();
@@ -173,7 +252,7 @@ function show(s) {
   }
   if (callId && !call) {
     call = { id: callId, ...callKit(token, callId, s.trip.mode === 'delivery' ? 'your sender' : 'your passenger') };
-    call.add(el('button', { type: 'button', className: 'action', onclick: () => chat?.node.scrollIntoView({ behavior: 'smooth', block: 'center' }) }, icon('chat'), 'Message'));
+    call.add(chat.opener);
   }
   const aboard = new Set(s.shared.riders.map((x) => x.orderId));
   for (const [id, kit] of riderCalls) {
@@ -185,7 +264,7 @@ function show(s) {
     if (!riderCalls.has(x.orderId)) riderCalls.set(x.orderId, callKit(token, x.orderId, x.name));
   }
   const sharedKey = JSON.stringify([s.shared.accepts, s.shared.request?.orderId, s.shared.stops, s.shared.riders.map((x) => [x.orderId, x.state])]);
-  const key = `${s.needsContact}:${JSON.stringify(s.signUp)}:${sharedKey}:${first}:${d.verified}:${d.hasVehicle}:${d.plate}:${d.online}:${s.offer?.id}:${s.trip?.id}:${s.trip?.state}:${s.unrated?.id}:${skipped}:${JSON.stringify([s.money, d.rating, d.offered, d.accepted, s.plan && [s.plan.contractId, s.plan.chargedKobo, s.plan.paidKobo]])}:${d.rangeKm}:${d.online && place}`;
+  const key = `${!!gps}:${gpsNote}:${s.needsContact}:${JSON.stringify(s.signUp)}:${sharedKey}:${first}:${d.verified}:${d.hasVehicle}:${d.plate}:${d.online}:${s.offer?.id}:${s.trip?.id}:${s.trip?.state}:${s.unrated?.id}:${skipped}:${JSON.stringify([s.money, d.rating, d.offered, d.accepted, s.plan && [s.plan.contractId, s.plan.chargedKobo, s.plan.paidKobo]])}:${d.rangeKm}:${d.online && place}`;
   $('home').classList.toggle('focus', !!(s.offer || s.shared.request));
   $('home').classList.toggle('riding', !!(s.trip || s.shared.riders.length));
   render(key, () => {
@@ -194,11 +273,11 @@ function show(s) {
       p('Kept today', 'muted'), el('div', { className: 'money', textContent: naira(today.netKobo) }),
       p(`${today.trips} ${today.trips === 1 ? 'trip' : 'trips'} today · ${naira(week.netKobo)} this week`, 'muted'));
     if (s.offer) return [offerCard(s.offer)];
-    if (together) return [...driverSharedCards(s.shared, shared, mapsLink, (id) => raiseSos(token, id), (id) => riderCalls.get(id)?.node), chat?.node, summary()];
+    if (together) return [...driverSharedCards(s.shared, shared, mapsLink, (id) => raiseSos(token, id), (id) => riderCalls.get(id)?.node, chat?.node), summary()];
     const rate = s.unrated && !s.trip && s.unrated.id !== skipped
       ? el('div', {}, ratingCard(token, s.unrated.id, `Rate your passenger to ${s.unrated.to}`), button('Not now', () => { skipped = s.unrated.id; return refresh(); }))
       : null;
-    if (s.trip) return [...tripCards(s.trip), chat?.node, summary()];
+    if (s.trip) return [...tripCards(s.trip), summary()];
     const where = options(places.map((x) => [x.id, x.label]));
     where.value = place;
     where.onchange = () => {
@@ -213,23 +292,25 @@ function show(s) {
         button('My documents', () => tabTo('Account'), 'primary'))];
     }
     if (!d.hasVehicle) return [card(h2('You need a car'), p('Open “My car plan” below to see what companies are offering.'))];
-    const status = el('div', { className: 'whereabouts' }, el('strong', { className: `status ${d.online ? 'on' : ''}`, textContent: d.online ? `Online in ${here()?.label ?? 'your area'}` : 'You are offline' }),
+    const status = el('div', { className: 'whereabouts' }, el('strong', { className: `status ${d.online ? 'on' : ''}`, textContent: d.online ? `Online in ${here()?.label ?? places.find((x) => x.id === place)?.label ?? 'your area'}` : 'You are offline' }),
       el('span', { className: 'muted', textContent: [d.plate, carName(d)].filter(Boolean).join(' · ') }));
     return [el('div', {}, summary(status), el('p', { id: 'soundhint', className: 'warn', hidden: true, textContent: 'Tap anywhere on this page so new requests can ring.' }), el('div', { className: 'heroactions' },
-      button(d.online ? 'Go offline' : 'Go online', () => post('/v1/drivers/me/presence', { online: !d.online, location: here() }), d.online ? '' : 'primary'),
+      button(d.online ? 'Go offline' : 'Go online', () => (d.online ? (stopTracking(), post('/v1/drivers/me/presence', { online: false })) : goOnline()), d.online ? '' : 'primary'),
       button('See earnings', () => tabTo('Earnings')))),
     addContact, rate, s.plan ? planCard(s.plan) : null,
     stats([['Your rating', `★ ${d.rating}`], ['Requests accepted', d.offered ? `${Math.round((d.accepted / d.offered) * 100)}%` : 'None yet'], ['Trips completed', s.trips], d.ev ? ['Range left', `${d.rangeKm} km`] : ['Trips this week', s.money.week.trips]]),
     card(h2('How you work'),
-      ...field('where', 'Your area (stands in for GPS)', where),
+      gps ? row('Location', 'From this phone') : null,
+      ...(gps ? [] : [gpsNote ? p(gpsNote, 'warn') : null, ...field('where', 'Your area, while location is off', where), button('Use my phone’s location', goOnline)]),
       ['economy', 'comfort', 'keke'].includes(d.vehicleClass)
         ? checkbox('Accept shared rides (passengers book seats one by one)', s.shared.accepts, (v) => post('/v1/drivers/me/presence', { online: d.online, shared: v, location: here() })).node : null,
-      checkbox('Ring and vibrate for new requests', alertOn(), setAlert).node,
+      button('Sounds and vibration', () => openSounds(token)),
       p('Going offline here does not switch you off inside apps that are not connected to Junction.', 'muted'),
     )];
   });
-  alertFor(s.offer?.id ?? s.shared.request?.orderId);
-  if ($('soundhint')) $('soundhint').hidden = !d.online || !alertOn() || alertReady();
+  ringFor('ride', s.offer?.id ?? s.shared.request?.orderId, s.offer?.mode === 'delivery' ? 'You have a new delivery' : RIDE_WORDS);
+  if ($('soundhint')) $('soundhint').hidden = !d.online || alertChoice('ride').tone === 'off' || alertReady();
+  cancelled([s.trip?.id, ...s.shared.riders.map((x) => x.orderId)].filter(Boolean));
   if (s.offer && $('countdown')) {
     $('countdown').textContent = `${s.offer.secondsLeft} seconds to answer`;
     $('timer').value = s.offer.secondsLeft;
@@ -241,9 +322,19 @@ function show(s) {
   chat?.update();
   call?.update();
   for (const kit of riderCalls.values()) kit.update();
+  // A new step of the trip starts at the top, where the map and the directions are.
+  const step = `${s.trip?.id}:${s.trip?.state}`;
+  if (stepShown !== null && stepShown !== step && s.trip) window.scrollTo({ top: 0, behavior: 'smooth' });
+  stepShown = step;
   drawMap(s);
   tools?.update(notices(s));
+  // Opened again while online: carry on from the phone's location, if it was allowed before.
+  if (d.online && !unfollow && !resumed) { resumed = true; allowed().then((yes) => yes && goOnline()).catch(() => {}); }
+  if (!d.online && unfollow) stopTracking();
+  keepAwake(!!(s.trip || s.shared.riders.length));
 }
+let resumed = false;
+let stepShown = null;
 
 // Everything waiting for this driver, most pressing first.
 function notices(s) {
@@ -312,6 +403,7 @@ function contractActions(s, again) {
     box.show('I have paid', p(`Tell ${s.managed ? 'our fleet team' : s.companyName} about money you already sent. It counts once they confirm it.`, 'muted'),
       ...field('paidhow', 'Amount in naira', amount), ...field('paidref', 'Bank or transfer reference', ref),
       box.act('Send', async () => {
+        if (!(await ask({ title: 'Did you send this money?', danger: false, glyph: 'Wallet', text: 'They check their account before it counts.', facts: [['Amount', naira(Math.round(Number(amount.value) * 100))], ['Reference', ref.value.trim() || 'None']], yes: 'Yes, I sent it', no: 'Change it' }))) return;
         await post(`/v1/drivers/me/contracts/${s.contractId}/paid`, { amountKobo: Math.round(Number(amount.value) * 100), ref: ref.value });
         box.close();
       }, 'primary'));
@@ -321,6 +413,7 @@ function contractActions(s, again) {
     const reason = el('input', { maxLength: 200 });
     box.show('Ask to stop', p('Your contract goes on until the car is handed back. Check the notice period in what you agreed.', 'muted'), ...field('stopwhy', 'Why', reason),
       box.act('Send', async () => {
+        if (!(await ask({ title: 'Ask to hand the car back?', text: `${s.managed ? 'Our fleet team' : s.companyName} is told now. Rent still counts until the car is back.`, yes: 'Send it' }))) return;
         await post('/v1/drivers/me/notice', { reason: reason.value });
         box.close();
       }, 'danger'));
@@ -332,19 +425,19 @@ function contractActions(s, again) {
     const box = modal(title, again);
     box.show(title, ...build(box, () => box.close()));
   };
-  const ask = (about, className = 'compact') => button('Ask Junction to look', () => open('Ask Junction to look', (box, done) => askForm(box, token, s, about, done)), className);
+  const askUs = (about, className = 'compact') => button('Ask Junction to look', () => open('Ask Junction to look', (box, done) => askForm(box, token, s, about, done)), className);
   const sign = (side) => recordCard(token, s, side, s[side].answer?.agreed ? null : button(s[side].answer ? 'Look again' : 'Check and sign', () => open(SIDES[side], (box, done) => signForm(box, token, s, side, myName, done)), 'compact primary'));
   const silent = canAsk.unanswered(s);
   return [
-    ...s.said.map((x) => el('div', {}, row(`You said you paid · ${x.ref}`, `${naira(x.amountKobo)}, waiting`), silent.includes(x) ? p(`${team} has not answered for ${ANSWER_DAYS} days.`, 'muted') : null, silent.includes(x) ? ask({ kind: 'payment', ref: x.ref }) : null)),
+    ...s.said.map((x) => el('div', {}, row(`You said you paid · ${x.ref}`, `${naira(x.amountKobo)}, waiting`), silent.includes(x) ? p(`${team} has not answered for ${ANSWER_DAYS} days.`, 'muted') : null, silent.includes(x) ? askUs({ kind: 'payment', ref: x.ref }) : null)),
     ...canAsk.refused(s).map((x) => el('section', { className: 'record' }, el('div', { className: 'itemhead' }, el('strong', { textContent: `${naira(x.amountKobo)} · ${x.ref}` }), el('span', { className: 'badge bad', textContent: 'Not received' })),
-      p(`${team} said: ${x.reason}`), ask({ kind: 'payment', ref: x.ref }))),
-    transferCard(token, s, true, s.transfer?.state === 'check' ? button('Check and sign', () => open('Your papers', (box, done) => takeForm(box, token, s, myName, done)), 'compact primary') : null, canAsk.papers(s) ? ask({ kind: 'papers' }) : null),
+      p(`${team} said: ${x.reason}`), askUs({ kind: 'payment', ref: x.ref }))),
+    transferCard(token, s, true, s.transfer?.state === 'check' ? button('Check and sign', () => open('Your papers', (box, done) => takeForm(box, token, s, myName, done)), 'compact primary') : null, canAsk.papers(s) ? askUs({ kind: 'papers' }) : null),
     s.status === 'COMPLETED' ? button('Proof of payment', () => { const box = modal('Proof of payment', again); paidProof(box, s, myName); }) : null,
-    lossCard(s, canAsk.loss(s) ? ask({ kind: 'loss' }) : null),
-    ...chargeCards(s, (x) => (canAsk.charge(s, x.id) ? ask({ kind: 'charge', ref: x.id }) : null)),
+    lossCard(s, canAsk.loss(s) ? askUs({ kind: 'loss' }) : null),
+    ...chargeCards(s, (x) => (canAsk.charge(s, x.id) ? askUs({ kind: 'charge', ref: x.id }) : null)),
     ...s.asked.toReversed().map((x) => disagreementCard(token, x)),
-    depositCard(s, canAsk.deposit(s) ? ask({ kind: 'deposit' }) : null),
+    depositCard(s, canAsk.deposit(s) ? askUs({ kind: 'deposit' }) : null),
     s.notice ? p(`You asked to stop: ${s.notice.reason}. Arrange a time to hand the car back.`, 'warn') : null,
     s.returned ? sign('returned') : null, s.given ? sign('given') : null,
     pays && (active || s.arrearsKobo) ? button('I have paid', () => paid(), 'primary') : null,
@@ -376,11 +469,14 @@ async function loadWork(box) {
       mine ? p(mine.answerBy ? `Applied. ${plan.companyName} must answer by ${date(mine.answerBy)}. If they do not, you can apply elsewhere.` : 'Applied. The company can answer once Junction has checked you.', 'warn') : agree.node,
       !mine && work.applications.some((a) => a.planId === plan.id && a.status === 'EXPIRED') ? p('They did not answer in time when you applied before.', 'muted') : null,
       mine ? button('Withdraw my application', async () => {
+        if (!(await ask({ title: 'Withdraw your application?', text: `${plan.companyName} can no longer give you this car.`, yes: 'Withdraw it' }))) return;
         await api(`/v1/drivers/me/applications/${mine.id}/withdraw`, { method: 'POST', token });
         await loadWork(box);
       }) : null,
       mine ? null : button('Apply', async () => {
-        await api(`/v1/plans/${plan.id}/apply`, { method: 'POST', token, body: agree.value() });
+        const agreed = agree.value();
+        if (!(await ask({ title: `Apply for ${plan.title}?`, danger: false, text: `${plan.companyName} sees your details and answers you. Their terms start if they give you a car.`, yes: 'Apply' }))) return;
+        await api(`/v1/plans/${plan.id}/apply`, { method: 'POST', token, body: agreed });
         await loadWork(box);
       }, 'primary'));
   });
@@ -406,15 +502,15 @@ async function loadBonuses(box) {
     }) : [p('No campaigns right now. Companies you have a contract with publish them here.', 'muted')]));
 }
 
-async function signOut() {
-  await pushOff(token);
+async function signOut(everywhere = false) {
+  await endSession(token, everywhere);
   tools?.stop();
   localStorage.removeItem('driver');
   location.reload();
 }
 
 function askSignIn() {
-  alertFor(null);
+  ringFor('ride', null);
   tools?.stop();
   tools = null;
   $('nav').replaceChildren();
@@ -439,7 +535,7 @@ function openTab(name) {
   if (name === 'Wallet') walletPage($('page'), token);
   if (name === 'Account') {
     api('/v1/drivers/me/state', { token }).then((s) => accountPage($('page'), token, signOut,
-      [driverProfile(token, s.driver), documentsCard(token), helpMenu(() => token, () => deleteAccount(token, signOut))]))
+      [driverProfile(token, s.driver), soundsMenu(token), installMenu(), documentsCard(token), helpMenu(() => token, () => deleteAccount(token, signOut))]))
       .catch((e) => ($('error').textContent = e.message));
   }
 }
@@ -457,7 +553,7 @@ function ownerCar(car, reports, section, box) {
       await api('/v1/drivers/me/car/report', { method: 'POST', token, body: { type: type.value, note: note.value } });
       await loadCar(section, box);
     }, 'primary'),
-    p('If anyone is hurt or in danger, call 112 first.', 'muted'),
+    p(`If anyone is hurt or in danger, call ${config.emergency} first.`, 'muted'),
     ...reports.map((r) => el('div', {}, row(`${day(r.at)} · ${r.note}`, r.status === 'NEW' ? 'Sent' : 'Handled'), r.answer ? p(`${car.runBy}: ${r.answer}`, 'muted') : null))].filter(Boolean));
 }
 
@@ -476,6 +572,7 @@ async function loadCar(section, box) {
 
 function panels() {
   tools = headerTools(token);
+  noticeBar('driver');
   document.querySelector('.appbar').append(tools.node);
   loadExtra();
   setInterval(loadExtra, 60_000);
@@ -523,7 +620,7 @@ async function poll() {
 
 try {
   [places, terms] = await Promise.all([api('/v1/places'), loadTerms()]);
-  map = createMap(places);
+  map = createMap(places, { guide: true });
   $('map').append(map.node);
   if (!token) askSignIn();
   else panels();

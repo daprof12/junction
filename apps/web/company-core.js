@@ -1,4 +1,5 @@
 // What every page of the owner dashboard shares: who is signed in, the last answer from the server, and small helpers.
+import { ask } from '/confirm.js';
 import { $, api, card, el, h2, modal, p } from '/common.js';
 
 export const app = {
@@ -70,11 +71,11 @@ export function chips(label, options, value, onPick) {
 
 // A last "are you sure", in the same pop-up style as everything else.
 export function confirmBox(title, text, action, yes = 'Yes', kind = 'danger') {
-  const box = modal(title, refresh);
-  box.show(title, p(text), box.act(yes, async () => {
-    await action();
-    box.close();
-  }, kind), box.act('Cancel', () => box.close(), 'link'));
+  ask({ title, text, yes, danger: kind === 'danger' }).then(async (ok) => {
+    if (!ok) return;
+    try { await action(); } catch (e) { $('error').textContent = e.message; }
+    await refresh();
+  });
 }
 
 // What is left to do, in order. The first unfinished step carries the button.

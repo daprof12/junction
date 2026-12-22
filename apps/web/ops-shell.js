@@ -19,7 +19,9 @@ export const PAGES = [
   { group: 'Business', name: 'Wallets', icon: 'Wallet', needs: ['money'], note: 'Payments, payouts and balances.' },
   { name: 'Pricing', icon: 'tag', needs: ['pricing'], note: 'Fares and platform fees. Changes apply to new bookings only.' },
   { name: 'Integrations', icon: 'plug', needs: ['partners'], note: 'Partner apps and the systems fleet companies connect.' },
-  { group: 'System', name: 'Audit log', icon: 'doc', needs: ['audit'], note: 'Who did what, and when. Entries cannot be edited.' },
+  { name: 'Reports', icon: 'Earnings', needs: ['reports'], note: 'How the business is doing, beside the days before.' },
+  { group: 'System', name: 'Settings', icon: 'gear', needs: ['settings', 'money', 'messages', 'staff'], note: 'Payments, trips, sign-ups, safety and the rest of the platform.' },
+  { name: 'Audit log', icon: 'doc', needs: ['audit'], note: 'Who did what, and when. Entries cannot be edited.' },
   { name: 'Profile', needs: [], title: 'My profile', note: 'Your details, sign-in key and notifications.', hidden: true },
 ];
 export const slug = (name) => name.toLowerCase().replaceAll(' ', '-');
@@ -122,6 +124,7 @@ export function createShell({ go, signOut }) {
     return [el('header', {}, face(), el('span', { className: 'menutext' }, el('strong', { textContent: me.name }), el('span', { className: 'muted', textContent: me.roleLabel }))),
       item('Account', 'My profile', () => go('Profile')),
       me.areas.includes('staff') ? item('team', 'Team and roles', () => go('Team')) : null,
+      shell.page('Settings') ? item('gear', 'Settings', () => go('Settings')) : null,
       item('out', 'Sign out', signOut, 'risk')];
   });
   function drawWho() {
@@ -151,8 +154,9 @@ export function createShell({ go, signOut }) {
     }
   }
 
-  return {
+  const shell = {
     refresh, loadPhoto,
+    pages: () => (me ? PAGES.filter(may) : []),
     page: (name) => PAGES.find((x) => x.name === name && may(x)),
     async start(newToken, person) {
       token = newToken;
@@ -184,4 +188,5 @@ export function createShell({ go, signOut }) {
       window.scrollTo(0, 0);
     },
   };
+  return shell;
 }

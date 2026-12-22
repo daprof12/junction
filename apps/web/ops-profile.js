@@ -1,5 +1,7 @@
 // The signed-in team member's own page.
+import { ask } from '/confirm.js';
 import { api, button, card, el, h2, p, row } from '/common.js';
+import { installMenu } from '/install.js';
 import { avatarButton } from '/account.js';
 import { inboxCard } from '/messaging.js';
 import { day, footbar, input, labelled, popup, secret, table, toast, when, words } from '/ops-ui.js';
@@ -20,6 +22,7 @@ export async function profileScreen(token, { onPhoto, onToken }) {
     const now = input('Your current key', { type: 'password', autocomplete: 'off', placeholder: '' });
     return [p('Your old key stops working at once, and any other screen signed in with it is signed out.'), now,
       footbar(sheet.act('Get a new key', async () => {
+        if (!(await ask({ title: 'Replace your key?', text: 'Save the new one somewhere safe. The old one stops working at once.', yes: 'Get a new key' }))) return;
         const made = await post('key', { key: now.value });
         onToken(made.token);
         token = made.token;
@@ -39,7 +42,7 @@ export async function profileScreen(token, { onPhoto, onToken }) {
       me.createdAt ? row('Joined', day(me.createdAt)) : null, me.lastSignIn ? row('Last signed in', when(me.lastSignIn)) : null,
       me.owner ? null : p('An administrator changes your name or role.', 'muted')),
       contact),
-    el('div', {}, inbox,
+    el('div', {}, inbox, installMenu(),
       card(h2('Sign-in key'), me.owner ? p('You are signed in with the owner key. It is set on the server with ADMIN_KEY. For daily work, add yourself under Team so the audit log shows your name.', 'muted')
         : p('Your key is how you sign in. Replace it if someone may have seen it.', 'muted'), me.owner ? null : button('Replace my key', newKey)),
       card(h2('What you can do'), el('ul', { className: 'ticks' }, ...me.permissions.map((x) => el('li', { textContent: x }))))),

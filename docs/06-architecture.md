@@ -57,7 +57,7 @@ flowchart LR
 | Database | PostgreSQL with PostGIS | Transactions for money and orders | Works from memory, saved to SQLite |
 | Fast state | Redis GEO, locks with expiry | Nearby search, offer locks | In memory |
 | Events | Kafka or managed equivalent, outbox pattern | Reliable side effects | Direct calls |
-| Maps | Mapbox or Google; evaluate OSRM for cost | Cost per trip matters | Straight-line distance x 1.35 |
+| Maps | Mapbox or Google; evaluate OSRM for cost | Cost per trip matters | OpenStreetMap roads of Abuja, routed on our own server (`roads.js`), no fee per trip |
 | Cloud | AWS (af-south-1, Cape Town) or a region with lower measured latency; CDN edge in Lagos | Test latency and data-transfer rules first | Local |
 
 ## 3. Module rules
@@ -66,6 +66,8 @@ flowchart LR
 - Only **Orders** changes order state. Only **Ledger** writes money rows (append only).
 - Partner differences live in **adapters**; the core sees one order model.
 - Events: `order.created`, `offer.sent`, `order.accepted`, `ride.started`, `ride.completed`, `payment.settled`, `sos.raised`.
+
+**Settings (`settings.js`):** one list describes every setting: its label, limits, standard value and the permission needed. It is checked, saved and logged in one place, and handed to the parts that use it (`platform.rules`, the wallet limits, the document list, desk sessions). A trip keeps the prices and free-cancelling time it was booked with. The apps read the public part from `/v1/config` once a minute and keep the last answer for when there is no connection.
 
 ## 4. Key decisions
 

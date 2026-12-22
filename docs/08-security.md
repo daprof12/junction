@@ -43,7 +43,16 @@ Severity 1 (safety or data breach): page on-call and safety lead, contain within
 
 ## 5. Prototype limits (do not deploy publicly)
 
-Sign-in codes are shown on screen instead of sent by SMS, so phone numbers are not proven; sessions last 30 days, are kept in browser storage and cannot be revoked from the server; personal data is saved unencrypted in the database `data/junction.db` (and in `junction.json.imported` until that old copy is deleted); uploaded identity documents are encrypted with a key that sits beside the data unless `DOCUMENT_KEY` is set, and are not virus-scanned; car chat is stored unencrypted and unmoderated; operations share one admin key, so the audit log cannot name the person, and it sits in the same editable database; live operations shows driver and rider phone numbers; a follow link works for anyone holding it (location only while the trip runs); no automatic identity checks; no TLS; rate limits only on admin sign-in and the assistant; account deletion keeps trip money records and does not reach backups; no retention schedule; an SOS shows on the desk and, without the details, to the driver’s company, but no one is guaranteed to be watching; nothing is sent to the police automatically: staff call 112 or a station, hand over the report and record who took it; SOS records and copies of police reports stay after an account is deleted and have no retention limit yet (set with counsel).
+There is no SMS provider. In the demo (`--demo`) sign-in codes are shown on screen, so phone numbers are not proven; without `--demo` nobody can sign in with a phone number until a provider is connected. Sessions last 30 days and are kept in browser storage; personal data is saved unencrypted in the database `data/junction.db` (and in `junction.json.imported` until that old copy is deleted); uploaded identity documents are encrypted with a key that sits beside the data unless `DOCUMENT_KEY` is set, and are not virus-scanned; car chat is stored unencrypted and unmoderated; the audit log sits in the same editable database; live operations shows driver and rider phone numbers; a follow link works for anyone holding it (location only while the trip runs); no automatic identity checks; no TLS; the counts that slow down guessing are kept in memory, so they start again with the server; account deletion keeps trip money records and does not reach backups; no retention schedule; an SOS shows on the desk and, without the details, to the driver’s company, but no one is guaranteed to be watching; nothing is sent to the police automatically: staff call 112 or a station, hand over the report and record who took it; SOS records and copies of police reports stay after an account is deleted and have no retention limit yet (set with counsel).
+
+## Sign-in protections (implemented)
+
+- Codes: single use, 5 minutes, few tries, a limit on codes for one number, and 40 codes per address in 10 minutes. Desk, insurer, workshop and partner sign-in stop after 10 wrong keys per address in 10 minutes, so a stranger cannot lock our team out.
+- Behind a proxy set `TRUST_PROXY=1`. Otherwise every visitor shares the proxy's address and its limits.
+- **Sign out** ends that session on the server, and **Sign out of all devices** ends every session of that account. Suspension, deletion and a changed staff key also end access.
+- Set `SESSION_SECRET` on a live server. Without it everyone is signed out at each restart, and the server says so when it starts.
+- During a ride a notification shows the chat message on a locked screen, as other messaging apps do.
+- SOS stays on screen, above the menu, for the whole ride.
 
 ## Calls between passenger and driver
 
@@ -60,13 +69,19 @@ Each team member signs in with their own access key. Only a hash of the key is s
 | Verification officer | Documents, company and driver verification, user list |
 | Safety and support | SOS, trip reports, support, live trips, suspend and restore accounts |
 | Fleet manager | Managed fleet |
-| Finance | Managed fleet (view), payments, pricing |
+| Finance | Managed fleet (view), payments and payment settings, pricing, reports |
 
 The key the server prints is the owner key, for first setup and recovery. In production set ADMIN_KEY, keep it offline and give each person their own key.
 
 A suspended rider cannot book but keeps history, support and SOS. A suspended driver goes offline and gets no offers; a trip already accepted is finished. Suspension follows the phone number, so re-registering does not lift it.
 
-Not yet in place: two-factor sign-in for staff, and key expiry.
+**Settings:** each section needs its own permission: payments for finance, desk security for whoever manages the team, notices for whoever sends messages, the rest for administrators. Every value has a lower and upper limit that the server enforces. Every change is logged as old → new with the person's name, and a reason is required for payments, trips, sign-ups, safety and desk security. Keys such as Paystack's stay on the server and are never sent to the page. `GET /v1/config` is open to everyone and holds only what the apps show anyway: contact details, what is switched on, the emergency number and the notice.
+
+**Desk sign-in:** ends after 24 hours (1 to 720, set under Desk security). Signing out an unused desk and access keys that run out are off until someone sets them. The idle sign-out runs in the page; the 24-hour limit and key expiry are enforced by the server.
+
+**Closed sign-ups:** a new phone number is refused only after its code is right, so the page does not reveal who has an account.
+
+Not yet in place: two-factor sign-in for staff.
 
 ## Contract photos, signatures and decisions (implemented)
 
@@ -82,5 +97,18 @@ Not yet in place: two-factor sign-in for staff, and key expiry.
 - **Money decisions** (premiums, prices, charges, the driver's share, the price limit) need the money permission or the fleet permission, and each is written to the audit log.
 - **A charge on a driver** always has a reason, and the driver can ask for it to be looked at. Someone else than the person who made the charge should decide; the screen says so but the server does not enforce it.
 - **Signing for papers** fails if the list changed after the driver opened it.
-- **Notifications** are encrypted so that only the receiving browser can read them, but they show on a locked screen. They can contain the plate, workshop and amount.
+- **Notifications** are encrypted so that only the receiving browser can read them, but they show on a locked screen. They can contain the plate, workshop and amount. Each says what kind it is. Ride requests, calls, messages and SOS alerts are sent as urgent, and a ride request is dropped after 15 seconds. Sound and vibration choices stay on the person’s device and are never sent to us.
 - **Accident reports** can say that someone was hurt. This is health information: agree how long it is kept before real use.
+
+## Installed apps (implemented)
+- The background worker (`sw.js`) keeps three public files on the phone: the no-connection page, its script and the styles. It never keeps names, trips, messages or money.
+- Each app is limited to its own page, so a link to another site opens in the browser, with its address shown.
+- Installing needs HTTPS. Only `localhost` is allowed without it.
+
+## Location and trip links (implemented)
+- The phone is asked for its location only when a driver goes online, a passenger chooses “Use my current location”, or someone sends an SOS. It is not asked for on opening.
+- A driver's place is sent only while they are online, and stops when they go offline.
+- The last five destinations are kept on the passenger's phone only, and are removed when they sign out.
+- A trip link shows the first name, car, plate, live place and arrival time. It has no phone number, PIN, price or trip number, and shows no place or car once the trip ends. Anyone who has the link can open it.
+- The driver's location is what their phone says. A false location is not detected yet; operations can see when a trip was ended far from the drop-off.
+- Company colours and styles are checked against a fixed list, and logos are pictures only.

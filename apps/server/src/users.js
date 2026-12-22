@@ -64,7 +64,7 @@ export function createUsers({ platform, accounts, staff, documents, fleet, trips
   const exists = (kind, id) => (kind === 'driver' ? platform.drivers.has(id) : kind === 'company' ? fleet.companies.has(id) : accounts.byId(id)?.role === 'rider');
 
   const tripLine = (o) => ({
-    id: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.mode,
+    id: o.id.slice(0, 8).toUpperCase(), order: o.id, at: o.createdAt, state: o.state, mode: o.mode,
     from: o.pickup.label ?? 'Pickup', to: o.dropoff.label ?? 'Drop-off', fareKobo: o.fareKobo, payment: o.payment,
   });
 
