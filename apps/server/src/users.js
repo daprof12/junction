@@ -1,9 +1,9 @@
 // Passenger, driver and company accounts as the operations team sees them, and the records behind each.
 import { AppError } from './domain.js';
-import { inDays } from './ops.js';
+import { inDays, pageStart } from './ops.js';
 import { STATES, areaOfPoint, stateOfPoint, stateOfText } from './regions.js';
 
-const LIMIT = 50;
+const LIMIT = 25;
 const KINDS = ['rider', 'driver', 'company'];
 
 export function createUsers({ platform, accounts, staff, documents, fleet, trips, wallet }) {
@@ -45,7 +45,7 @@ export function createUsers({ platform, accounts, staff, documents, fleet, trips
     return { region: stateOfPoint(point), area: areaOfPoint(point) };
   };
 
-  function list({ q = '', kind = '', state = '', area = '', from = '', to = '' } = {}) {
+  function list({ q = '', kind = '', state = '', area = '', from = '', to = '', status = '', page = 0 } = {}) {
     const near = String(area).trim().toLowerCase();
     // Numbers are stored in international form, so 0803… must still find +234803….
     const wanted = String(q).trim().toLowerCase().replace(/^0(?=\d{3})/, '');
@@ -54,9 +54,11 @@ export function createUsers({ platform, accounts, staff, documents, fleet, trips
       .filter((u) => !wanted || [u.name, u.phone, u.plate].some((v) => String(v ?? '').toLowerCase().includes(wanted)))
       .map((u) => ({ ...suspended(u), ...where(u) }))
       .filter((u) => (!state || u.region === state) && (!near || u.area.toLowerCase().includes(near))
+        && (!status || (status === 'suspended' ? !!u.suspended : !u.suspended && u.kind !== 'rider' && u.verified === (status === 'verified')))
         && ((!from && !to) || (u.joinedAt && inDays(u.joinedAt, from, to))))
       .sort((a, b) => !!b.suspended - !!a.suspended || (b.joinedAt ?? 0) - (a.joinedAt ?? 0));
-    return { total: found.length, users: found.slice(0, LIMIT), states: STATES };
+    const at = pageStart(page, LIMIT, found.length);
+    return { total: found.length, size: LIMIT, page: at / LIMIT, users: found.slice(at, at + LIMIT), states: STATES };
   }
 
   const exists = (kind, id) => (kind === 'driver' ? platform.drivers.has(id) : kind === 'company' ? fleet.companies.has(id) : accounts.byId(id)?.role === 'rider');

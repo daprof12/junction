@@ -11,6 +11,10 @@ export const inDays = (t, from, to) => {
   return (!from || on >= from) && (!to || on <= to);
 };
 
+const TRIP_PAGE = 25;
+// Where a page starts. A page past the end shows the last one.
+export const pageStart = (page, size, total) => Math.min(Math.max(0, Math.floor(Number(page) || 0)), Math.max(0, Math.ceil(total / size) - 1)) * size;
+
 // Allowed range of each price setting, in kobo, percent or basis points (100 = 1%).
 const LIMITS = {
   base: [0, 1_000_000], perKm: [0, 200_000], perMin: [0, 50_000], min: [5_000, 5_000_000],
@@ -98,7 +102,7 @@ export class Ops {
   }
 
   // ---- trip records: every booking, whatever became of it ----
-  trips({ state = '', area = '', status = '', type = '', from = '', to = '', q = '' } = {}) {
+  trips({ state = '', area = '', status = '', type = '', from = '', to = '', q = '', page = 0, size = TRIP_PAGE } = {}) {
     const wanted = String(q).trim().toLowerCase();
     const near = String(area).trim().toLowerCase();
     const all = [...this.platform.orders.values()].map((o) => {
@@ -115,9 +119,12 @@ export class Ops {
       && (!wanted || [t.ref, t.driverName, t.plate, t.from, t.to].some((v) => v.toLowerCase().includes(wanted))))
       .sort((a, b) => b.at - a.at);
     const done = found.filter((t) => t.state === 'COMPLETED');
+    // The export asks for everything that matches, up to a limit.
+    const per = Math.min(2000, Math.max(1, Number(size) || TRIP_PAGE));
+    const at = pageStart(page, per, found.length);
     return {
-      total: found.length, completed: done.length, faresKobo: done.reduce((n, t) => n + t.fareKobo, 0),
-      states: STATES, trips: found.slice(0, 100).map(({ areas, ...t }) => t),
+      size: per, page: at / per, total: found.length, completed: done.length, faresKobo: done.reduce((n, t) => n + t.fareKobo, 0),
+      states: STATES, trips: found.slice(at, at + per).map(({ areas, ...t }) => t),
     };
   }
 

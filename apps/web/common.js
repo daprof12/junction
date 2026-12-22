@@ -123,16 +123,40 @@ export const board = (...children) => el('div', { className: 'board' }, ...child
 
 // ---- the pop-up ----
 // One dialog for every multi-step flow. It lives outside the page, so a page refresh does not close it.
-export function modal(title, onClose) {
+export function modal(title, onClose, { autofocus = true, className = '' } = {}) {
   document.querySelector('dialog.modal')?.remove();
   const heading = el('h2', { textContent: title });
   const body = el('div', { className: 'flow' });
   const error = el('p', { className: 'error', role: 'alert' });
   const close = el('button', { type: 'button', className: 'x', textContent: '✕' });
   close.setAttribute('aria-label', 'Close');
-  const dialog = el('dialog', { className: 'modal' }, el('div', { className: 'head' }, heading, close), body, error);
+  // Steps opened inside the pop-up. Going back returns the same nodes, so nothing typed is lost.
+  const steps = [];
+  const back = el('button', { type: 'button', className: 'x', hidden: true }, icon('prev'));
+  back.setAttribute('aria-label', 'Back');
+  const dialog = el('dialog', { className: `modal ${className}` }, el('div', { className: 'head' }, back, heading, close), error, body);
   dialog.setAttribute('aria-label', title);
+  const put = (step, nodes, focus) => {
+    heading.textContent = step;
+    error.textContent = '';
+    body.replaceChildren(...nodes.filter(Boolean));
+    body.scrollTop = 0;
+    back.hidden = !steps.length;
+    if (focus) body.querySelector('input:not([type=file]), select, textarea')?.focus({ preventScroll: true });
+  };
+  const pop = () => {
+    const { step, nodes, top } = steps.pop();
+    put(step, nodes, false);
+    body.scrollTop = top;
+  };
+  back.onclick = pop;
   close.onclick = () => dialog.close();
+  // Escape goes back one step before it closes the pop-up.
+  dialog.addEventListener('cancel', (e) => {
+    if (!steps.length) return;
+    e.preventDefault();
+    pop();
+  });
   dialog.addEventListener('close', () => {
     dialog.remove();
     onClose?.();
@@ -141,11 +165,15 @@ export function modal(title, onClose) {
   dialog.showModal();
   return {
     show(step, ...nodes) {
-      heading.textContent = step;
-      error.textContent = '';
-      body.replaceChildren(...nodes.filter(Boolean));
-      body.querySelector('input:not([type=file]), select')?.focus();
+      steps.length = 0;
+      put(step, nodes, autofocus);
     },
+    // Opens a step inside the pop-up, with a way back.
+    push(step, ...nodes) {
+      steps.push({ step: heading.textContent, nodes: [...body.childNodes], top: body.scrollTop });
+      put(step, nodes, true);
+    },
+    pop,
     // A button whose errors show inside the pop-up.
     act(text, action, className = '') {
       return button(text, async () => {

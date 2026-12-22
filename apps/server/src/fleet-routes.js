@@ -16,7 +16,6 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
   if (path.startsWith('/v1/admin/')) {
     const who = session(req, 'admin');
     const may = (area) => who.areas.includes(area);
-    if (route === 'GET /v1/admin/me') return { name: who.name, role: who.role, areas: who.areas };
     if (route === 'GET /v1/admin/overview') {
       // Each person is sent only what their role covers.
       const queue = may('verify') ? fleet.reviewQueue() : { companies: [], drivers: [] };

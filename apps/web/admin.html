@@ -6,17 +6,26 @@
   <title>Junction operations</title>
   <link rel="stylesheet" href="/styles.css">
 </head>
-<body>
-<main class="wide">
-  <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
-  <header class="appbar"><a class="brand" href="/"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg>Junction</a><span class="badge">Operations</span></header>
-  <h1>Operations desk</h1>
-  <p id="error" class="error" role="alert"></p>
-  <div id="who" class="who" hidden></div>
-  <nav id="tabs" class="tabs" aria-label="Sections" hidden></nav>
-  <div id="view"><div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div></div>
-  <div id="screen" hidden></div>
-</main>
+<body class="desk">
+<div class="shell">
+  <aside class="sidebar">
+    <a class="brand" href="/"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg><span>Junction</span></a>
+    <nav id="tabs" class="navlist" aria-label="Pages"></nav>
+    <button id="fold" class="fold" type="button"></button>
+  </aside>
+  <header class="topbar">
+    <a class="back" href="/" aria-label="Back"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12l7 7"/></svg></a>
+    <a class="brand" href="/"><svg viewBox="0 0 34 34" aria-hidden="true"><rect width="34" height="34" rx="10" fill="#0e1512"/><path d="M8 25 17 16 17 8M26 25 17 16" fill="none" stroke="#c6f432" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="17" cy="16" r="3.4" fill="#fff"/></svg><span>Junction</span></a>
+    <span class="deskname">Operations desk</span>
+    <div id="who" class="tools"></div>
+  </header>
+  <main class="wide">
+    <p id="error" class="error" role="alert"></p>
+    <div id="pagehead" class="deskhead"></div>
+    <div id="view"><div class="skeleton" role="status" aria-label="Loading"><i></i><i></i><i></i></div></div>
+    <div id="screen" hidden></div>
+  </main>
+</div>
 <script type="module" src="/admin.js"></script>
 </body>
 </html>

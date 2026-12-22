@@ -1,32 +1,27 @@
-// Operations screens: live trips, prices, integrations and the audit log.
-import { api, button, el, empty, h2, naira, p, row, stats } from '/common.js';
+// Operations pages: live trips, trip records, prices, integrations and the audit log.
+import { api, button, el, empty, naira, p, row } from '/common.js';
 import { createMap } from '/map.js';
 import { CLASS_NAMES } from '/car.js';
-import { field } from '/widgets.js';
-import { badge, input, popup, searchable, section, when, items, placeAndDate, select } from '/ops-ui.js';
+import { downloadCsv, field } from '/widgets.js';
+import { badge, between, dateBoxes, facts, filterBar, footbar, headline, input, part, placeBoxes, popup, secret, section, select, tabbed, table, tableSection, tiles, toast, when, withReason, words } from '/ops-ui.js';
 import { sendMessageButton } from '/messaging.js';
 
 const STATE = { SEARCHING: 'Finding a driver', ACCEPTED: 'Driver on the way', ARRIVED: 'At pickup', IN_PROGRESS: 'On the trip' };
-const call = (phone, who) => (phone ? el('a', { className: 'button', href: `tel:${phone}`, textContent: `Call ${who} ${phone}` }) : null);
-const reasonInput = (label) => input(label, { maxLength: 200, placeholder: 'Reason (kept in the audit log)' });
+const call = (phone, who) => (phone ? el('a', { className: 'button', href: `tel:${phone}`, textContent: `Call the ${who}` }) : null);
+const reasonInput = () => input('Reason, kept in the audit log', { maxLength: 200, placeholder: '' });
+const CANCEL_REASONS = ['The passenger asked us to', 'The driver cannot reach them', 'Safety concern', 'Booked by mistake'];
 
 // Sends a waiting or accepted trip to a driver the dispatcher picks.
-function assignBox(sheet, token, trip, done) {
-  const box = el('div');
-  const reason = reasonInput('Reason for assigning by hand');
-  box.append(sheet.act(trip.state === 'SEARCHING' ? 'Assign a driver' : 'Give to another driver', async () => {
-    const drivers = await api(`/v1/admin/trips/${trip.id}/drivers`, { token });
-    if (!drivers.length) return box.replaceChildren(empty('No free driver can take this trip right now.'));
-    const pick = el('select', {}, ...drivers.map((d) => el('option', { value: d.id, textContent: `${d.name} · ${d.plate} · ${d.km} km` })));
-    pick.setAttribute('aria-label', 'Driver');
-    box.replaceChildren(pick, reason, sheet.act('Send request', async () => {
-      await api(`/v1/admin/trips/${trip.id}/assign`, { method: 'POST', token, body: { driverId: pick.value, reason: reason.value } });
-      await done();
-    }, 'primary'));
-    pick.focus();
-  }, 'primary'));
-  return box;
-}
+const assign = (sheet, token, trip, done) => sheet.act(trip.state === 'SEARCHING' ? 'Assign a driver' : 'Change driver', async () => {
+  const drivers = await api(`/v1/admin/trips/${trip.id}/drivers`, { token });
+  if (!drivers.length) return sheet.push('Assign a driver', empty('No free driver can take this trip right now.'));
+  const pick = select('Driver, nearest first', drivers.map((d) => [d.id, `${d.name} · ${d.plate} · ${d.km} km away`]));
+  const reason = reasonInput();
+  sheet.push('Assign a driver', pick, reason, footbar(sheet.act('Send request', async () => {
+    await api(`/v1/admin/trips/${trip.id}/assign`, { method: 'POST', token, body: { driverId: pick.value, reason: reason.value } });
+    await done('Request sent to the driver');
+  }, 'primary')));
+}, 'primary');
 
 // The map is built once, so the camera and zoom stay put while numbers refresh.
 function tripMap(places, trip, driver) {
@@ -41,80 +36,79 @@ function tripMap(places, trip, driver) {
 const STATUS = [['', 'Any status'], ['COMPLETED', 'Completed'], ['CANCELLED', 'Cancelled'], ['NO_DRIVER', 'No driver found'], ...Object.entries(STATE)];
 const TYPES = [['', 'Any type'], ['ride', 'Ride'], ['shared', 'Shared seat'], ['delivery', 'Delivery']];
 const nameOf = (list, id) => list.find(([key]) => key === id)?.[1] ?? id;
+const stateBadge = (state) => badge(nameOf(STATUS, state), state === 'COMPLETED' ? 'approved' : ['CANCELLED', 'NO_DRIVER'].includes(state) ? 'bad' : 'pending');
 
-export async function tripsScreen(token) {
+export async function tripsScreen(token, actions) {
   const places = await api('/v1/places');
-  const q = input('Search trips by reference, driver, plate or place', { type: 'search', maxLength: 40, placeholder: 'Reference, driver, plate or place' });
-  const status = select('Status', STATUS);
-  const type = select('Type', TYPES);
-  const count = el('p', { className: 'muted', role: 'status' });
   const list = el('div');
-  const filters = placeAndDate(() => run());
+  const totals = el('div');
 
   const open = (t) => popup(`Trip ${t.ref}`, async () => {
     const r = await api(`/v1/admin/trips/${t.id}`, { token });
-    return [tripMap(places, r, r.driver?.lat ? r.driver : null),
-      row('From', r.pickup.label || 'Pickup'), row('To', r.dropoff.label || 'Drop-off'), row('State', r.region), row('Distance', `${r.km} km`),
-      row('Status', nameOf(STATUS, r.state)), row('Type', nameOf(TYPES, r.mode)), row('Booked', when(r.at)), r.completedAt ? row('Completed', when(r.completedAt)) : null,
-      row('Fare', naira(r.fareKobo)), row('Paid by', r.payment), r.cancelFeeKobo ? row('Cancellation fee', naira(r.cancelFeeKobo)) : null,
-      r.split ? row('Platform fee', naira(r.split.platform)) : null,
-      row('Driver', r.driver ? `${r.driver.name} · ${r.driver.plate}` : 'None'),
-      r.parcel ? row('Package', `${r.parcel.description} · ${r.parcel.weightKg} kg`) : null,
-      call(r.driver?.phone, 'driver'), call(r.riderPhone, 'passenger'),
-      h2('What happened'),
-      el('ol', { className: 'todo' }, ...r.timeline.map((e) => el('li', { className: 'done' }, el('strong', { textContent: e.type.replaceAll('_', ' ').toLowerCase() }), el('span', { className: 'muted', textContent: when(e.at) }))))];
+    return [headline(`${r.pickup.label || 'Pickup'} → ${r.dropoff.label || 'Drop-off'}`, stateBadge(r.state)),
+      tabbed([
+        ['Overview', [tripMap(places, r, r.driver?.lat ? r.driver : null),
+          facts(['From', r.pickup.label || 'Pickup'], ['To', r.dropoff.label || 'Drop-off'], ['State', r.region], ['Distance', `${r.km} km`], ['Type', nameOf(TYPES, r.mode)], ['Booked', when(r.at)],
+            r.completedAt ? ['Completed', when(r.completedAt)] : null, r.parcel ? ['Package', `${r.parcel.description} · ${r.parcel.weightKg} kg`] : null)]],
+        ['People', [facts(['Driver', r.driver ? `${r.driver.name} · ${r.driver.plate}` : 'None'], r.driver?.phone ? ['Driver’s phone', r.driver.phone] : null, ['Passenger’s phone', r.riderPhone ?? 'None']),
+          call(r.driver?.phone, 'driver'), call(r.riderPhone, 'passenger')]],
+        ['Money', [facts(['Fare', naira(r.fareKobo)], ['Paid by', r.payment], r.split ? ['Platform fee', naira(r.split.platform)] : null, r.cancelFeeKobo ? ['Cancellation fee', naira(r.cancelFeeKobo)] : null)]],
+        ['Timeline', [el('ol', { className: 'todo' }, ...r.timeline.map((e) => el('li', { className: 'done' }, el('strong', { textContent: words(e.type) }), el('span', { className: 'muted', textContent: when(e.at) }))))]],
+      ])];
   });
 
   let asked = 0;
+  let page = 0;
   async function search() {
     const mine = ++asked;
-    const found = await api(`/v1/admin/trips?q=${encodeURIComponent(q.value)}&status=${status.value}&type=${type.value}&${filters.query()}`, { token });
+    const found = await api(`/v1/admin/trips?${filters.query({ page })}`, { token });
     if (mine !== asked) return; // a later search has started
+    page = found.page;
     filters.states(found.states);
-    count.textContent = `${found.total} trips · ${found.completed} completed · ${naira(found.faresKobo)} in fares${found.total > found.trips.length ? ` · showing the latest ${found.trips.length}` : ''}`;
-    list.replaceChildren(items(found.trips.map((t) => ({
-      icon: 'car', label: `${t.from} → ${t.to}`, hint: [t.ref, when(t.at), t.region, t.driverName || 'no driver', naira(t.fareKobo)].join(' · '),
-      end: badge(nameOf(STATUS, t.state), t.state === 'COMPLETED' ? 'approved' : ['CANCELLED', 'NO_DRIVER'].includes(t.state) ? 'bad' : 'pending'),
-      onclick: () => open(t),
-    })), 'No trips match.'));
+    totals.replaceChildren(tiles([{ label: 'Trips', value: found.total, icon: 'Trips' }, { label: 'Completed', value: found.completed, icon: 'check' }, { label: 'Fares collected', value: naira(found.faresKobo), icon: 'Wallet' }]));
+    list.replaceChildren(table('Trips', ['Trip', 'Booked', 'State', 'Driver', '#Fare', 'Status'], found.trips.map((t) => ({
+      id: t.id, icon: 'car', onclick: () => open(t),
+      cells: [{ text: `${t.from} → ${t.to}`, sub: t.ref }, when(t.at), t.region, t.driverName ? { text: t.driverName, sub: t.plate } : 'No driver', naira(t.fareKobo), stateBadge(t.state)],
+    })), filters.any() ? 'No trips match these filters.' : 'No trips yet. Every booking is listed here.', { page, size: found.size, total: found.total, go: (to) => { page = to; search(); } }));
   }
-  const run = () => search().catch((e) => (count.textContent = e.message));
-  q.oninput = run;
-  status.onchange = run;
-  type.onchange = run;
+  const filters = filterBar(() => { page = 0; return search(); }, {
+    q: input('Search', { type: 'search', maxLength: 40, placeholder: 'Reference, driver, plate or place' }), status: select('Status', STATUS), type: select('Type', TYPES), ...placeBoxes(), ...dateBoxes(),
+  });
   await search();
-  return el('div', {}, el('div', { className: 'filters' }, q, status, type), filters.node, count, list);
+  actions(button('Download (CSV)', async () => {
+    const all = await api(`/v1/admin/trips?${filters.query({ size: 2000 })}`, { token });
+    downloadCsv('Junction trips.csv', [['Reference', 'Booked', 'From', 'To', 'State', 'Type', 'Driver', 'Plate', 'Fare (naira)', 'Status'],
+      ...all.trips.map((t) => [t.ref, when(t.at), t.from, t.to, t.region, nameOf(TYPES, t.mode), t.driverName, t.plate, t.fareKobo / 100, nameOf(STATUS, t.state)])]);
+    toast(all.total > all.trips.length ? `Downloaded the latest ${all.trips.length} of ${all.total} trips` : `Downloaded ${all.total} trips`);
+  }));
+  return el('div', {}, totals, filters.node, list);
 }
 
 export function liveScreen(token, mayAssign) {
   let places = [];
   const counts = el('div');
-  const list = el('div');
+  const list = el('div', { className: 'livelist' });
   const mapBox = el('div', { className: 'stage' });
   let map = null;
   let key = '';
   let data = null;
 
   // Search and filters apply to the cars on the map and the trip list alike.
-  const q = input('Search by driver, plate or place', { type: 'search', maxLength: 40, placeholder: 'Driver, plate or place' });
-  const state = select('State', [['', 'All states']]);
-  const area = input('Location', { type: 'search', maxLength: 40, placeholder: 'Location, e.g. Wuse 2' });
-  const type = select('Vehicle type', [['', 'All vehicles'], ...Object.entries(CLASS_NAMES)]);
-  const status = select('Status', [['', 'Any status'], ['free', 'Free drivers'], ['busy', 'Busy drivers'], ...Object.entries(STATE)]);
   const shown = el('p', { className: 'muted', role: 'status' });
-  const filters = el('div', { className: 'filters' }, q, state, area, type, status);
-  const has = (wanted, ...values) => !wanted || values.join(' ').toLowerCase().includes(wanted.trim().toLowerCase());
-  const redraw = () => {
+  const has = (wanted, ...values) => !wanted || values.join(' ').toLowerCase().includes(wanted.toLowerCase());
+  const filters = filterBar(() => {
     map?.refit();
     key = '';
     draw();
-  };
-  for (const box of [q, area]) box.oninput = redraw;
-  for (const box of [state, type, status]) box.onchange = redraw;
+  }, {
+    q: input('Search', { type: 'search', maxLength: 40, placeholder: 'Driver, plate or place' }), ...placeBoxes(),
+    type: select('Vehicle type', [['', 'All vehicles'], ...Object.entries(CLASS_NAMES)]),
+    status: select('Status', [['', 'Any status'], ['free', 'Free drivers'], ['busy', 'Busy drivers'], ...Object.entries(STATE)]),
+  });
 
   const update = async () => {
     data = await api('/v1/admin/live', { token });
-    if (state.length === 1) state.append(...data.states.map((name) => el('option', { value: name, textContent: name })));
+    filters.states(data.states);
     if (!map) {
       places = await api('/v1/places');
       map = createMap(places);
@@ -123,50 +117,56 @@ export function liveScreen(token, mayAssign) {
     draw();
   };
 
+  const openTrip = (t) => popup(`${t.from} → ${t.to}`, (sheet) => {
+    const done = async (text) => {
+      sheet.close();
+      toast(text);
+      key = '';
+      await update();
+    };
+    const riding = t.state === 'IN_PROGRESS';
+    return [headline(STATE[t.state], t.flag ? badge(t.flag, 'bad') : badge(`${t.stateMin} min`)),
+      tripMap(places, t, data.drivers.find((d) => d.ref === t.driverRef)),
+      facts(['Type', t.shared ? 'Shared seat' : nameOf(TYPES, t.mode)], ['Fare', naira(t.fareKobo)], ['Driver', t.driverName ? `${t.driverName} · ${t.plate}` : 'No driver yet'],
+        t.driverPhone ? ['Driver’s phone', t.driverPhone] : null, t.riderPhone ? ['Passenger’s phone', t.riderPhone] : null),
+      call(t.driverPhone, 'driver'), call(t.riderPhone, 'passenger'),
+      riding ? p('A trip with someone on board cannot be cancelled here. Call them.', 'muted') : null,
+      !mayAssign || riding ? null : footbar(
+        withReason(sheet, 'Cancel trip', { note: 'No one is charged a fee.', reasons: CANCEL_REASONS, yes: 'Cancel this trip' }, async (reason) => {
+          await api(`/v1/admin/trips/${t.id}/cancel`, { method: 'POST', token, body: { reason } });
+          await done('Trip cancelled');
+        }), t.shared ? null : assign(sheet, token, t, done))];
+  });
+
   function draw() {
     if (!data || !map) return;
-    const onTrip = status.value && !['free', 'busy'].includes(status.value);
-    const trips = data.trips.filter((t) => (!state.value || t.region === state.value) && has(area.value, t.from, t.to, t.area)
-      && has(q.value, t.from, t.to, t.driverName ?? '', t.plate ?? '') && (!onTrip || t.state === status.value)
-      && (!type.value || data.drivers.find((d) => d.ref === t.driverRef)?.vehicleClass === type.value) && status.value !== 'free');
+    const [q, state, area, type, status] = ['q', 'state', 'area', 'type', 'status'].map(filters.value);
+    const onTrip = status && !['free', 'busy'].includes(status);
+    const trips = data.trips.filter((t) => (!state || t.region === state) && has(area, t.from, t.to, t.area)
+      && has(q, t.from, t.to, t.driverName ?? '', t.plate ?? '') && (!onTrip || t.state === status)
+      && (!type || data.drivers.find((d) => d.ref === t.driverRef)?.vehicleClass === type) && status !== 'free');
     const refs = new Set(trips.map((t) => t.driverRef));
-    const drivers = data.drivers.filter((d) => (!state.value || d.region === state.value) && has(area.value, d.area)
-      && has(q.value, d.name, d.plate, d.area) && (!type.value || d.vehicleClass === type.value)
-      && (status.value !== 'free' || !d.busy) && (status.value !== 'busy' || d.busy) && (!onTrip || refs.has(d.ref)));
-    const filtered = [q, state, area, type, status].some((box) => box.value);
-    shown.textContent = filtered ? `Showing ${drivers.length} of ${data.drivers.length} drivers and ${trips.length} of ${data.trips.length} trips` : '';
+    const drivers = data.drivers.filter((d) => (!state || d.region === state) && has(area, d.area)
+      && has(q, d.name, d.plate, d.area) && (!type || d.vehicleClass === type)
+      && (status !== 'free' || !d.busy) && (status !== 'busy' || d.busy) && (!onTrip || refs.has(d.ref)));
+    shown.textContent = filters.any() ? `Showing ${drivers.length} of ${data.drivers.length} drivers and ${trips.length} of ${data.trips.length} trips` : '';
     map.update({
       phase: 'IDLE',
       vehicles: drivers.map((d) => ({ ...d, role: d.busy ? 'assigned' : undefined, label: `${d.name}, ${d.plate}, ${d.busy ? 'busy' : 'free'}` })),
     });
     const c = data.counts;
-    counts.replaceChildren(stats([
-      ['Drivers online', c.online], ['Free drivers', c.free], ['Waiting for a driver', c.searching, c.searching > 0], ['Trips under way', c.underway],
-      ['Open alerts', c.alerts, c.alerts > 0], ['Completed today', c.completedToday], ['No driver found today', c.noDriverToday],
-      ['Fares today', naira(c.faresTodayKobo)], ['Platform fees today', naira(c.feesTodayKobo)]]));
+    counts.replaceChildren(tiles([
+      { label: 'Drivers online', value: c.online, icon: 'car' }, { label: 'Free drivers', value: c.free, icon: 'check' }, { label: 'Waiting for a driver', value: c.searching, icon: 'Trips', alert: c.searching > 0 },
+      { label: 'Trips under way', value: c.underway, icon: 'pin' }, { label: 'Open alerts', value: c.alerts, icon: 'alert', alert: c.alerts > 0 }, { label: 'No driver found today', value: c.noDriverToday, icon: 'flag' }]));
     const next = JSON.stringify(trips);
     if (next === key) return;
     key = next;
     list.replaceChildren(section('Trips now', trips.map((t) => ({
-      icon: 'car', label: `${t.from} → ${t.to}`, hint: `${STATE[t.state]} for ${t.stateMin} min · ${t.driverName ?? 'no driver yet'}`,
-      end: t.flag ? badge(t.flag, 'bad') : badge(naira(t.fareKobo)),
-      onclick: () => popup(`${t.from} → ${t.to}`, (sheet) => {
-        const reason = reasonInput(`Reason for cancelling the trip to ${t.to}`);
-        const done = async () => { sheet.close(); key = ''; await update(); };
-        return [tripMap(places, t, data.drivers.find((d) => d.ref === t.driverRef)), t.flag ? p(t.flag, 'warn') : null,
-          row('Status', `${STATE[t.state]} · ${t.stateMin} min`), row('Type', t.shared ? 'shared seat' : t.mode), row('Fare', naira(t.fareKobo)),
-          row('Driver', t.driverName ? `${t.driverName} · ${t.plate}` : 'No driver yet'),
-          mayAssign && !t.shared && t.state !== 'IN_PROGRESS' ? assignBox(sheet, token, t, done) : null,
-          call(t.driverPhone, 'driver'), call(t.riderPhone, 'passenger'),
-          t.state === 'IN_PROGRESS' ? p('A trip with someone on board cannot be cancelled here. Call them.', 'muted') : reason,
-          t.state === 'IN_PROGRESS' ? null : sheet.act('Cancel trip, no fee', async () => {
-            await api(`/v1/admin/trips/${t.id}/cancel`, { method: 'POST', token, body: { reason: reason.value } });
-            await done();
-          }, 'danger')];
-      }),
-    })), filtered ? 'No trip matches.' : 'No trips at the moment. Booked rides and deliveries show here as they happen.'));
+      id: t.id, icon: 'car', label: `${t.from} → ${t.to}`, hint: `${STATE[t.state]} for ${t.stateMin} min · ${t.driverName ?? 'no driver yet'}`,
+      end: t.flag ? badge(t.flag, 'bad') : badge(naira(t.fareKobo)), onclick: () => openTrip(t),
+    })), filters.any() ? 'No trip matches.' : 'No trips at the moment. Booked rides and deliveries show here as they happen.'));
   }
-  return { node: el('div', {}, counts, filters, shown, mapBox, list), update };
+  return { node: el('div', {}, counts, filters.node, shown, el('div', { className: 'livegrid' }, mapBox, list)), update };
 }
 
 const naira2kobo = (node) => Math.round(Number(node.value) * 100);
@@ -175,149 +175,164 @@ const number = (value) => el('input', { type: 'number', min: 0, step: 'any', val
 
 export async function pricingScreen(token, saved) {
   const t = await api('/v1/admin/pricing', { token });
-  const save = async (sheet, body) => {
+  const save = async (sheet, body, done) => {
     await api('/v1/admin/pricing', { method: 'POST', token, body });
     sheet.close();
+    toast(done);
     await saved();
   };
   const note = () => p('Changes apply to bookings made from now on. Trips already booked keep their price and fees.', 'muted');
-  const rideTypes = Object.entries(t.classes).map(([id, c]) => ({
-    icon: 'car', label: c.label, hint: `from ${naira(c.min)} · ${naira(c.perKm)} a km`,
-    onclick: () => popup(c.label, (sheet) => {
-      const inputs = { base: number(c.base / 100), perKm: number(c.perKm / 100), perMin: number(c.perMin / 100), min: number(c.min / 100) };
-      const labels = { base: 'Starting fare', perKm: 'Per km', perMin: 'Per minute', min: 'Lowest fare' };
-      const reason = reasonInput('Reason for the price change');
-      return [note(), ...Object.entries(inputs).flatMap(([key, box]) => field(`${id}-${key}`, `${labels[key]} in naira`, box)), reason,
-        sheet.act('Save prices', () => save(sheet, { classes: { [id]: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, naira2kobo(i)])) }, reason: reason.value }), 'primary')];
-    }),
-  }));
-  const fees = {
-    icon: 'Wallet', label: 'Platform fees', hint: `${percent(t.ownFeeBps)}% own rides · ${percent(t.networkFeeBps)}% with a partner · shared seat ${t.sharePct}%`,
-    onclick: () => popup('Platform fees', (sheet) => {
-      const own = number(percent(t.ownFeeBps));
-      const network = number(percent(t.networkFeeBps));
-      const share = number(t.sharePct);
-      const cancelFee = number(t.cancelFeeKobo / 100);
-      const reason = reasonInput('Reason for the fee change');
-      return [note(), ...field('own', `Platform fee on Junction rides, % (at most ${percent(t.capBps)})`, own),
-        ...field('network', 'Platform fee when a partner is involved, %', network),
-        ...field('share', 'Shared seat, % of the solo fare (30 to 80)', share),
-        ...field('cancel', 'Late cancellation fee in naira', cancelFee), reason,
-        sheet.act('Save fees', () => save(sheet, {
-          ownFeeBps: Math.round(Number(own.value) * 100), networkFeeBps: Math.round(Number(network.value) * 100),
-          sharePct: Number(share.value), cancelFeeKobo: naira2kobo(cancelFee), reason: reason.value,
-        }), 'primary')];
-    }),
-  };
-  return el('div', {}, section('Ride types', rideTypes, 'No ride types.'), section('Fees', [fees], ''));
+  const LABELS = { base: 'Starting fare', perKm: 'Per km', perMin: 'Per minute', min: 'Lowest fare' };
+  const editClass = (id, c) => popup(c.label, (sheet) => {
+    const inputs = Object.fromEntries(Object.keys(LABELS).map((key) => [key, number(c[key] / 100)]));
+    const reason = reasonInput();
+    // What a typical trip would cost, worked out as the numbers are typed.
+    const sample = el('p', { className: 'sample', role: 'status' });
+    const show = () => {
+      const [base, perKm, perMin, min] = Object.keys(LABELS).map((key) => Number(inputs[key].value) || 0);
+      const was = Math.max(c.min, c.base + 10 * c.perKm + 25 * c.perMin) / 100;
+      sample.textContent = `A 10 km, 25 minute trip: about ₦${Math.max(min, base + 10 * perKm + 25 * perMin).toLocaleString('en-NG')} (₦${was.toLocaleString('en-NG')} today)`;
+    };
+    for (const box of Object.values(inputs)) box.oninput = show;
+    show();
+    return [note(), el('div', { className: 'formgrid' }, ...Object.entries(inputs).map(([key, box]) => el('div', {}, ...field(`${id}-${key}`, `${LABELS[key]} (₦)`, box)))), sample, reason,
+      footbar(sheet.act('Save prices', () => save(sheet, { classes: { [id]: Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, naira2kobo(i)])) }, reason: reason.value }, `${c.label} prices saved`), 'primary'))];
+  });
+  const editFees = () => popup('Platform fees', (sheet) => {
+    const own = number(percent(t.ownFeeBps));
+    const network = number(percent(t.networkFeeBps));
+    const share = number(t.sharePct);
+    const cancelFee = number(t.cancelFeeKobo / 100);
+    const reason = reasonInput();
+    return [note(), ...field('own', `Fee on Junction rides, % (at most ${percent(t.capBps)})`, own),
+      ...field('network', 'Fee when a partner is involved, %', network),
+      ...field('share', 'Shared seat, % of the solo fare (30 to 80)', share),
+      ...field('cancel', 'Late cancellation fee (₦)', cancelFee), reason,
+      footbar(sheet.act('Save fees', () => save(sheet, {
+        ownFeeBps: Math.round(Number(own.value) * 100), networkFeeBps: Math.round(Number(network.value) * 100),
+        sharePct: Number(share.value), cancelFeeKobo: naira2kobo(cancelFee), reason: reason.value,
+      }, 'Platform fees saved'), 'primary'))];
+  });
+  const amount = (kobo) => ({ text: naira(kobo), sort: kobo });
+  return el('div', {},
+    tableSection('Ride types', ['Vehicle', '#Starting fare', '#Per km', '#Per minute', '#Lowest fare'], Object.entries(t.classes).map(([id, c]) => ({
+      id, icon: 'car', onclick: () => editClass(id, c), cells: [c.label, amount(c.base), amount(c.perKm), amount(c.perMin), amount(c.min)],
+    })), 'No ride types.', { note: 'Choose a vehicle to change its fares.' }),
+    el('section', { className: 'group-box' }, el('header', {}, el('h2', { textContent: 'Platform fees' }), el('span', { className: 'push' }, button('Change fees', editFees, 'compact'))),
+      tiles([{ label: 'On Junction rides', value: `${percent(t.ownFeeBps)}%`, icon: 'tag' }, { label: 'With a partner', value: `${percent(t.networkFeeBps)}%`, icon: 'plug' },
+        { label: 'Shared seat, of the solo fare', value: `${t.sharePct}%`, icon: 'people' }, { label: 'Late cancellation', value: naira(t.cancelFeeKobo), icon: 'flag' }])));
 }
 
-// ---- integrations: fleet company systems, then partner apps ----
+// ---- integrations: partner apps, then fleet company systems ----
 const connection = (x) => (!x.connected ? badge('Revoked') : !x.enabled ? badge('Switched off', 'bad') : badge('Connected', 'approved'));
 
 export async function integrationsScreen(token, saved) {
   const list = await api('/v1/admin/integrations', { token });
-  return section('Fleet company systems', list.map((x) => ({
-    icon: 'car', label: x.name, hint: `${x.lastApiCall ? `last call ${when(x.lastApiCall)}` : 'no calls yet'} · ${x.waiting} messages waiting`, end: connection(x),
-    onclick: () => popup(x.name, (sheet) => {
-      const reason = reasonInput(`Reason for changing the connection of ${x.name}`);
-      return [row('API key ends', x.keyHint || '—'), row('Connected since', when(x.createdAt)), row('Last API call', when(x.lastApiCall)),
-        row('Webhook address', x.webhookUrl || 'Not set'),
-        ...x.messages.map((m) => row(`${m.type} · ${when(m.at)}`, m.delivered ? 'delivered' : `waiting, ${m.tries} tries`)),
-        x.connected ? reason : null,
-        x.connected ? sheet.act(x.enabled ? 'Switch off' : 'Switch on', async () => {
-          await api(`/v1/admin/integrations/${x.companyId}`, { method: 'POST', token, body: { enabled: !x.enabled, reason: reason.value } });
-          sheet.close();
-          await saved();
-        }, x.enabled ? 'danger' : 'primary') : null];
-    }),
-  })), 'No fleet company has connected its system yet. The owner does this under Settings in their company account.',
-  p('Fleet management software a company already uses, connected by API key and webhooks.', 'muted'));
+  const open = (x) => popup(x.name, (sheet) => {
+    const set = async (enabled, reason) => {
+      await api(`/v1/admin/integrations/${x.companyId}`, { method: 'POST', token, body: { enabled, reason } });
+      sheet.close();
+      toast(enabled ? 'Connection switched on' : 'Connection switched off');
+      await saved();
+    };
+    return [headline('Fleet company system', connection(x)), tabbed([
+      ['Overview', [facts(['API key ends', x.keyHint || '—'], ['Connected since', when(x.createdAt)], ['Last API call', when(x.lastApiCall)], ['Webhook address', x.webhookUrl || 'Not set'], ['Messages waiting', x.waiting])]],
+      ['Deliveries', x.messages.length ? x.messages.map((m) => row(`${m.type} · ${when(m.at)}`, m.delivered ? 'Delivered' : `Waiting, ${m.tries} tries`)) : [empty('No messages sent yet.')]]]),
+    x.connected ? footbar(withReason(sheet, x.enabled ? 'Switch off' : 'Switch on', { note: x.enabled ? 'Their system can no longer read or change anything here.' : 'Their system can connect again with the same key.' }, (reason) => set(!x.enabled, reason), x.enabled ? 'danger' : 'primary')) : null];
+  });
+  return tableSection('Fleet company systems', ['Company', 'Last API call', '#Messages waiting', 'Status'], list.map((x) => ({
+    id: x.companyId, icon: 'building', onclick: () => open(x), cells: [x.name, { text: when(x.lastApiCall), sort: x.lastApiCall ?? 0 }, x.waiting, connection(x)],
+  })), 'No fleet company has connected its system yet. The owner does this under Settings in their company account.', { note: 'Fleet software a company already uses, connected by API key and webhooks.' });
 }
 
-const keyRows = (keys) => [p('Give these to the partner now. They are not shown again.', 'warn'),
-  keys.secret ? p(`Signing secret: ${keys.secret}`, 'code') : null, p(`Portal key: ${keys.portalKey}`, 'code'), p('They sign in at /partner.', 'muted')].filter(Boolean);
+const keyRows = (keys) => [p('Give these to the partner now. They are not shown again. They sign in at /partner.', 'warn'),
+  ...(keys.secret ? secret('Signing secret', keys.secret) : []), ...secret('Portal key', keys.portalKey)];
 
-export async function partnersScreen(token, saved) {
+export async function partnersScreen(token, saved, actions) {
   const list = await api('/v1/admin/partners', { token });
-  const add = button('Add a partner app', () => popup('Add a partner app', (sheet) => {
+  actions(button('Add a partner app', () => popup('Add a partner app', (sheet) => {
     const name = el('input', { maxLength: 60 });
     const id = el('input', { maxLength: 31, placeholder: 'e.g. abuja-cabs' });
     const supply = number(5);
     const demand = number(5);
-    const reason = reasonInput('Reason for adding this partner');
+    const reason = reasonInput();
     return [...field('new-name', 'Company name', name), ...field('new-id', 'Short name', id),
       ...field('new-supply', 'Share when they supply the driver, %', supply), ...field('new-demand', 'Share when they bring the order, %', demand), reason,
-      sheet.act('Add partner', async () => {
+      footbar(sheet.act('Add partner', async () => {
         const keys = await api('/v1/admin/partners', { method: 'POST', token, body: {
           id: id.value, name: name.value, supplyBps: Math.round(Number(supply.value) * 100), demandBps: Math.round(Number(demand.value) * 100), reason: reason.value,
         } });
         await saved();
-        sheet.show(`Keys for ${keys.id}`, ...keyRows(keys));
-      }, 'primary')];
-  }), 'compact');
+        sheet.show(`Keys for ${name.value}`, ...keyRows(keys));
+      }, 'primary'))];
+  }, { small: true }), 'primary'));
 
+  const status = (x) => (x.suspended ? badge('Suspended', 'bad') : x.testing ? badge('Testing', 'pending') : badge(x.managed ? 'Managed' : 'Live', 'approved'));
   // One form and one Save. Keys are separate because issuing them cannot be undone.
   const manage = (x) => popup(x.name, async (sheet) => {
     // A company managed here connects through the fleet API instead.
     const fleetLink = x.managed ? (await api('/v1/admin/integrations', { token })).find((f) => f.companyId === x.id) : null;
     const supply = number(percent(x.supplyBps));
     const demand = number(percent(x.demandBps));
-    const reason = reasonInput(`Reason for changing ${x.name}`);
+    const reason = reasonInput();
     const hook = el('input', { value: x.webhookUrl, placeholder: 'https://partner.example/hooks', maxLength: 200 });
     const stage = select('Stage', [['testing', 'Testing: their drivers and orders only meet each other'], ['live', 'Live']], x.testing ? 'testing' : 'live');
     const access = select('Access', [['on', 'Active'], ['off', 'Suspended: no offers, API blocked']], x.suspended ? 'off' : 'on');
-    const keys = async (body) => {
-      const made = await api(`/v1/admin/partners/${x.id}/keys`, { method: 'POST', token, body: { ...body, reason: reason.value } });
+    const keys = (body) => async (why) => {
+      const made = await api(`/v1/admin/partners/${x.id}/keys`, { method: 'POST', token, body: { ...body, reason: why } });
       sheet.show(`Keys for ${x.name}`, ...keyRows(made));
     };
-    const group = (title, ...nodes) => el('section', { className: 'part' }, el('h3', { textContent: title }), ...nodes);
-    const shares = x.managed ? [] : [...field(`s-${x.id}`, 'Share when they supply the driver, %', supply), ...field(`d-${x.id}`, 'Share when they bring the order, %', demand)];
-    return [
-      group('Activity', row('Drivers', `${x.drivers} (${x.online} online)`), row('Trips their drivers completed', String(x.tripsSupplied)),
-        row('Completed orders they brought', String(x.ordersBrought)), row('Their share so far', naira(x.earnedKobo))),
-      x.managed ? group('API connection', p('A company managed on Junction. Its cars and drivers are under Users.', 'muted'),
-        row('Fleet system', fleetLink?.connected ? (fleetLink.enabled ? 'Connected' : 'Switched off') : 'Not connected'),
-        ...(fleetLink ? [row('Last API call', fleetLink.lastApiCall ? when(fleetLink.lastApiCall) : 'Never'), row('Webhook address', fleetLink.webhookUrl || 'Not set'), row('Messages waiting', String(fleetLink.waiting))] : []))
-        : group('API connection', row('Short name', x.id), row('Last API call', x.lastApiCall ? when(x.lastApiCall) : 'Never'),
-          row('Signed API', '/v1/partner/ (drivers, presence, orders, events)'), row('Their portal', '/partner')),
-      group('Settings', ...shares,
-        ...(x.managed ? [] : [...field(`h-${x.id}`, 'Webhook address for messages', hook), ...field(`t-${x.id}`, 'Stage', stage)]),
-        ...field(`a-${x.id}`, 'Access', access), ...field(`r-${x.id}`, 'Reason for the change (kept in the audit log)', reason),
-        sheet.act('Save changes', async () => {
-          await api(`/v1/admin/partners/${x.id}/save`, { method: 'POST', token, body: {
-            reason: reason.value, suspended: access.value === 'off',
-            ...(!x.managed && { supplyBps: Math.round(Number(supply.value) * 100), demandBps: Math.round(Number(demand.value) * 100), webhookUrl: hook.value.trim(), testing: stage.value === 'testing' }),
-          } });
-          sheet.close();
-          await saved();
-        }, 'primary')),
-      sendMessageButton(token, { kind: x.managed ? 'company' : 'partner', id: x.id, name: x.name }),
-      x.managed ? null : group('Keys', p('New keys stop the old ones at once. Give the reason above first.', 'muted'),
-        el('div', { className: 'actions' }, sheet.act('New portal key', () => keys({ portalOnly: true }), 'compact'), sheet.act('Replace all keys', () => keys({}), 'compact danger'))),
-    ];
+    return [headline(x.managed ? 'Company on Junction' : 'Partner app', status(x)),
+      el('div', { className: 'actions' }, sendMessageButton(token, { kind: x.managed ? 'company' : 'partner', id: x.id, name: x.name })),
+      tabbed([
+        ['Overview', [
+          facts(['Drivers', `${x.drivers} (${x.online} online)`], ['Trips their drivers completed', x.tripsSupplied], ['Completed orders they brought', x.ordersBrought], ['Their share so far', naira(x.earnedKobo)]),
+          x.managed ? p('This company is managed on Junction. Its cars and drivers are under Users.', 'muted') : null]],
+        ['Connection', x.managed
+          ? [facts(['Fleet system', fleetLink?.connected ? (fleetLink.enabled ? 'Connected' : 'Switched off') : 'Not connected'],
+            ...(fleetLink ? [['Last API call', when(fleetLink.lastApiCall)], ['Webhook address', fleetLink.webhookUrl || 'Not set'], ['Messages waiting', fleetLink.waiting]] : []))]
+          : [facts(['Short name', x.id], ['Last API call', when(x.lastApiCall)], ['Webhook address', x.webhookUrl || 'Not set'], ['Signed API', '/v1/partner/'], ['Their portal', '/partner'])]],
+        ['Settings', [
+          ...(x.managed ? [] : [...field(`s-${x.id}`, 'Share when they supply the driver, %', supply), ...field(`d-${x.id}`, 'Share when they bring the order, %', demand),
+            ...field(`h-${x.id}`, 'Webhook address for messages', hook), stage]), access, reason,
+          footbar(sheet.act('Save changes', async () => {
+            await api(`/v1/admin/partners/${x.id}/save`, { method: 'POST', token, body: {
+              reason: reason.value, suspended: access.value === 'off',
+              ...(!x.managed && { supplyBps: Math.round(Number(supply.value) * 100), demandBps: Math.round(Number(demand.value) * 100), webhookUrl: hook.value.trim(), testing: stage.value === 'testing' }),
+            } });
+            sheet.close();
+            toast(`${x.name} saved`);
+            await saved();
+          }, 'primary'))]],
+        ['Keys', x.managed ? [] : [part('Portal key', p('How their team signs in at /partner.', 'muted'),
+          withReason(sheet, 'New portal key', { note: 'The old portal key stops working at once.', yes: 'Make a new key' }, keys({ portalOnly: true }))),
+        part('All keys', p('The portal key and the secret that signs their API calls.', 'muted'),
+          withReason(sheet, 'Replace all keys', { note: 'Their app stops working until they use the new secret.', yes: 'Replace all keys' }, keys({})))]],
+      ])];
   });
 
-  return section('Partner apps', list.map((x) => ({
-    icon: 'Account', label: x.name, hint: `${x.drivers} drivers · ${x.tripsSupplied} trips · share ${naira(x.earnedKobo)}`,
-    end: x.suspended ? badge('Suspended', 'bad') : x.testing ? badge('Testing', 'pending') : badge(x.managed ? 'Managed' : 'Live', 'approved'),
-    onclick: () => manage(x),
-  })), 'No partner apps yet.', p('Ride apps that send orders or supply drivers. Suspending stops new offers and blocks their API.', 'muted'), add);
+  return tableSection('Partner apps', ['Partner', '#Drivers', '#Online', '#Trips supplied', '#Orders brought', '#Their share', 'Status'], list.map((x) => ({
+    id: x.id, icon: 'plug', onclick: () => manage(x),
+    cells: [x.name, x.drivers, x.online, x.tripsSupplied, x.ordersBrought, { text: naira(x.earnedKobo), sort: x.earnedKobo }, status(x)],
+  })), 'No partner apps yet.', { note: 'Ride apps that send orders or supply drivers. Suspending one stops new offers and blocks its API.' });
 }
 
-export async function auditScreen(token) {
+export async function auditScreen(token, actions) {
   const entries = await api('/v1/admin/audit', { token });
-  const box = el('div');
-  const dates = placeAndDate(() => draw(), { place: false });
+  const list = el('div');
+  const about = (x) => `${x.action} ${x.kind}`;
+  let shown = entries;
+  const draw = () => {
+    const wanted = filters.value('q').toLowerCase();
+    shown = entries.filter((x) => between(x.at, filters.value('from'), filters.value('to')) && (!filters.value('by') || x.by === filters.value('by'))
+      && (!wanted || [about(x), x.about, x.by, x.detail, x.reason].join(' ').toLowerCase().includes(wanted)));
+    list.replaceChildren(table('Audit log', ['Action', 'About', 'By', 'When', 'Reason'], shown.map((x) => ({
+      icon: 'doc', cells: [about(x), x.about, x.by, { text: when(x.at), sort: x.at }, x.reason],
+      onclick: () => popup('Log entry', () => [facts(['Action', about(x)], ['About', x.about || '—'], ['By', x.by], ['When', when(x.at)], x.detail ? ['Details', x.detail] : null, x.reason ? ['Reason', x.reason] : null)], { small: true }),
+    })), 'No entries match.'));
+  };
+  const filters = filterBar(draw, { q: input('Search', { type: 'search', maxLength: 60, placeholder: 'Action, name or reason' }), by: select('Done by', [['', 'Anyone'], ...[...new Set(entries.map((x) => x.by))].sort().map((name) => [name, name])]), ...dateBoxes() });
   draw();
-  return el('div', {}, p('The latest 200 entries. Entries cannot be edited here.', 'muted'), dates.node, box);
-  function draw() {
-    const { from, to } = dates.values();
-    const on = (t) => new Date(t).toLocaleDateString('en-CA', { timeZone: 'Africa/Lagos' });
-    box.replaceChildren(searchable('Search the audit log', entries.filter((x) => (!from || on(x.at) >= from) && (!to || on(x.at) <= to)), (x) => ({
-    icon: 'doc', label: `${x.action} ${x.kind}${x.about ? ` · ${x.about}` : ''}`, hint: `${when(x.at)} · ${x.by}`,
-    onclick: () => popup('Log entry', () => [h2(`${x.action} ${x.kind}`), row('About', x.about || '—'), row('By', x.by), row('When', when(x.at)),
-      x.detail ? p(x.detail) : null, x.reason ? p(`Reason: ${x.reason}`, 'muted') : null]),
-    }), 'Nothing matches.'));
-  }
+  actions(button('Download (CSV)', () => downloadCsv('Junction audit log.csv', [['When', 'By', 'Action', 'About', 'Details', 'Reason'], ...shown.map((x) => [when(x.at), x.by, about(x), x.about, x.detail, x.reason])])));
+  return el('div', {}, filters.node, p(entries.length >= 200 ? 'The latest 200 entries.' : `${entries.length} entries.`, 'muted'), list);
 }

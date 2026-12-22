@@ -176,7 +176,7 @@ async function squarePhoto(file) {
   return new Promise((done) => canvas.toBlob(done, 'image/jpeg', 0.85));
 }
 
-async function avatarButton(token, name) {
+export async function avatarButton(token, name, { note = 'Only you see this photo. It does not replace the face photo used to check your identity.', onChange } = {}) {
   const node = el('button', { type: 'button', className: 'avatar photo' });
   const auth = { authorization: `Bearer ${token}` };
   let url = null;
@@ -192,6 +192,7 @@ async function avatarButton(token, name) {
     const res = await fetch(path, { method: 'POST', headers: auth, body });
     if (!res.ok) throw new Error((await res.json()).error.message);
     await draw();
+    onChange?.();
   };
 
   node.onclick = () => {
@@ -225,7 +226,7 @@ async function avatarButton(token, name) {
         box.show('Your photo', holder, p(e.message, 'warn'), file, save);
       }
     };
-    box.show('Your photo', holder, p('Only you see this photo. It does not replace the face photo used to check your identity.', 'muted'), file, save,
+    box.show('Your photo', holder, p(note, 'muted'), file, save,
       url ? box.act('Remove photo', async () => {
         await send('/v1/me/avatar/remove');
         box.close();

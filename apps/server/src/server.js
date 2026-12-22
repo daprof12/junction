@@ -33,6 +33,7 @@ import { Integrations } from './integrations.js';
 import { createMatching } from './matching.js';
 import { createMessaging } from './messaging.js';
 import { inboxRoutes } from './inbox-routes.js';
+import { deskRoutes } from './desk-routes.js';
 import { createVendorDesk } from './vendors.js';
 import { apiCompany, integrationRoutes } from './integration-routes.js';
 import { partnerRoutes } from './partner-routes.js';
@@ -68,6 +69,9 @@ const STATIC = {
   '/ops-fleet.js': ['ops-fleet.js', 'text/javascript'],
   '/ops-vendors.js': ['ops-vendors.js', 'text/javascript'],
   '/ops-messages.js': ['ops-messages.js', 'text/javascript'],
+  '/ops-shell.js': ['ops-shell.js', 'text/javascript'],
+  '/ops-dashboard.js': ['ops-dashboard.js', 'text/javascript'],
+  '/ops-profile.js': ['ops-profile.js', 'text/javascript'],
   '/messaging.js': ['messaging.js', 'text/javascript'],
   '/complete.js': ['complete.js', 'text/javascript'],
   '/sw.js': ['sw.js', 'text/javascript'],
@@ -333,14 +337,14 @@ export function createApp({
       return { mediaId: item.id, mime: item.mime, view: item.view ?? '' };
     }
     if (path === '/v1/me/avatar') {
-      const who = session(req, 'rider', 'driver');
+      const who = session(req, 'rider', 'driver', 'admin');
       if (req.method === 'POST') {
         documents.setAvatar(who.role, who.id, await readFileBody(req));
         return { ok: true };
       }
     }
     if (req.method === 'POST' && path === '/v1/me/avatar/remove') {
-      const who = session(req, 'rider', 'driver');
+      const who = session(req, 'rider', 'driver', 'admin');
       documents.removeAvatar(who.role, who.id);
       return { ok: true };
     }
@@ -399,6 +403,8 @@ export function createApp({
     const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
     let mark = fleet.audit.length;
+    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor }));
+    if (desk !== undefined) return desk;
     const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, session, tokenFor }));
     if (team !== undefined) return team;
 
@@ -508,7 +514,7 @@ export function createApp({
       }
       let m;
       if (req.method === 'GET' && path === '/v1/me/avatar') {
-        const who = session(req, 'rider', 'driver');
+        const who = session(req, 'rider', 'driver', 'admin');
         const photo = documents.avatar(who.role, who.id);
         res.writeHead(photo ? 200 : 204, { ...HEADERS, ...(photo && { 'content-type': photo.mime }), 'cache-control': 'private, no-store' });
         return res.end(photo?.bytes);

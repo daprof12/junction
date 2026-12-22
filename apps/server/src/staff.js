@@ -1,6 +1,7 @@
 // The operations team: each person has their own access key and a role that limits what they can
 // open and change. The key printed by the server is the owner's, for setting up and recovery.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { normalisePhone } from './accounts.js';
 import { AppError } from './domain.js';
 
 // What can be switched on for a role, in the words the desk shows.
@@ -35,11 +36,11 @@ export function areaFor(method, path) {
   if (path.startsWith('/v1/documents/')) return 'verify';
   if (path.startsWith('/v1/tickets/')) return 'safety';
   // Every team member has their own inbox and notifications.
-  if (/^\/v1\/(inbox|push)(\/|$)/.test(path)) return null;
+  if (/^\/v1\/(inbox|push)(\/|$)|^\/v1\/me\/avatar(\/remove)?$/.test(path)) return null;
   if (!path.startsWith('/v1/admin/')) return 'staff';
   const rest = path.replace(/^\/v1\/admin\//, '');
   const write = method !== 'GET';
-  if (/^(me|overview|live)$/.test(rest)) return null;
+  if (/^(me(\/(profile|key))?|notifications(\/read)?|overview|live)$/.test(rest)) return null;
   if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
   if (/^(incidents|disputes|trips)(\/|$)/.test(rest)) return 'safety';
   if (/^messages(\/|$)/.test(rest)) return 'messages';
@@ -71,6 +72,7 @@ export class Staff {
     this.members = new Map();
     this.roles = new Map(); // roles added here, beside the built-in ones
     this.suspensions = new Map(); // "rider:id" or "driver:id" -> { phone, reason, at, by }
+    this.profiles = new Map(); // staff id -> { phone, email, seenAt }, for the owner key too
     this.phoneOf = () => null;
   }
 
@@ -118,7 +120,7 @@ export class Staff {
 
   // ---- the team ----
   #public({ id, name, role, active, createdAt, lastSignIn }) {
-    return { id, name, role, roleLabel: this.role(role)?.label ?? 'No role', areas: this.areasOf({ role }), active, createdAt, lastSignIn };
+    return { id, name, role, roleLabel: this.role(role)?.label ?? 'No role', areas: this.areasOf({ role }), active, createdAt, lastSignIn, phone: this.profile(id).phone ?? '', email: this.profile(id).email ?? '' };
   }
 
   list() {
@@ -129,6 +131,29 @@ export class Staff {
     const member = this.members.get(id);
     if (!member) throw new AppError(404, 'not_found', 'Staff member not found');
     return this.#public(member);
+  }
+
+  // ---- a person's own details ----
+  profile(id) {
+    return this.profiles.get(id) ?? {};
+  }
+
+  saveProfile(id, changes) {
+    this.profiles.set(id, { ...this.profile(id), ...changes });
+  }
+
+  // Their name stays as it is: the audit log uses it to say who did what.
+  setContact(id, { phone, email }) {
+    const address = String(email ?? '').trim().slice(0, 80);
+    if (address && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) throw new AppError(400, 'bad_email', 'Check the email address');
+    this.saveProfile(id, { phone: String(phone ?? '').trim() ? normalisePhone(phone) : '', email: address });
+  }
+
+  replaceOwnKey(id, current) {
+    const member = this.members.get(id);
+    if (!member) throw new AppError(409, 'owner_key', 'The owner key is set on the server, with ADMIN_KEY');
+    if (member.keyHash !== hash(String(current ?? '').trim().replace(/^jn_/, ''))) throw new AppError(403, 'wrong_key', 'That is not your current key');
+    return { key: this.#issue(member), version: member.version };
   }
 
   // The key is returned once. Only its hash is kept.

@@ -1,11 +1,12 @@
-// The desk's Messages tab: every conversation with every kind of user, in one place.
-import { api, button, el, p, stats } from '/common.js';
+// The desk's Messages page: every conversation with every kind of user, in one place.
+import { api, button, el, p } from '/common.js';
 import { ticketCard } from '/widgets.js';
-import { badge, input, popup, section, select, when, words } from '/ops-ui.js';
-import { composer, openConversation } from '/messaging.js';
+import { ago, badge, filterBar, footbar, input, items, popup, select, table, tiles, toast, when } from '/ops-ui.js';
+import { openConversation } from '/messaging.js';
 
-export async function messagesScreen(token, me, saved, may) {
-  const [{ kinds, threads }, queue] = await Promise.all([api('/v1/admin/messages', { token }), may('safety') ? api('/v1/admin/overview', { token }) : { tickets: [] }]);
+export async function messagesScreen(token, saved, may, actions) {
+  const chats = may('messages');
+  const [{ kinds, threads }, { tickets }] = await Promise.all([chats ? api('/v1/admin/messages', { token }) : { kinds: {}, threads: [] }, may('safety') ? api('/v1/admin/overview', { token }) : { tickets: [] }]);
   const options = Object.entries(kinds);
 
   const talk = (kind, id, name) => openConversation({
@@ -17,54 +18,69 @@ export async function messagesScreen(token, me, saved, may) {
 
   const start = () => popup('New message', async (sheet) => {
     const kind = select('Type of user', options);
-    const who = select('Person', []);
-    const fill = async () => {
-      const list = await api(`/v1/admin/messages/directory/${kind.value}`, { token });
-      who.replaceChildren(...list.map((x) => el('option', { value: x.id, textContent: x.name })));
+    const find = input('Find by name', { type: 'search', maxLength: 40, placeholder: 'Start typing a name' });
+    const list = el('div', { className: 'pick' });
+    let people = [];
+    const draw = () => {
+      const wanted = find.value.trim().toLowerCase();
+      const found = people.filter((x) => x.name.toLowerCase().includes(wanted));
+      list.replaceChildren(items(found.slice(0, 20).map((x) => ({ icon: 'Account', label: x.name, onclick: () => { sheet.close(); talk(kind.value, x.id, x.name); } })), people.length ? 'No one by that name.' : 'There is no one of that type yet.'),
+        ...(found.length > 20 ? [p(`${found.length - 20} more. Type a name to narrow it down.`, 'muted')] : []));
     };
-    kind.onchange = () => fill();
+    const fill = async () => {
+      people = await api(`/v1/admin/messages/directory/${kind.value}`, { token });
+      draw();
+    };
+    kind.onchange = () => fill().catch((e) => list.replaceChildren(p(e.message, 'warn')));
+    find.oninput = draw;
     await fill();
-    return [kind, who, sheet.act('Write message', () => {
-      if (!who.value) throw new Error('There is no one of that type yet');
-      sheet.close();
-      talk(kind.value, who.value, who.selectedOptions[0].textContent);
-    }, 'primary')];
-  });
+    return [kind, find, list];
+  }, { small: true });
 
   const everyone = () => popup('Send to everyone', (sheet) => {
-    const kind = select('Type of user', options);
-    return [p('Each person gets it in their own messages, with a notification if they turned them on.', 'muted'), kind,
-      composer(async (text) => {
-        const name = kind.selectedOptions[0].textContent.toLowerCase();
-        if (!window.confirm(`Send this to every ${name} account?`)) return;
-        const { sent } = await api('/v1/admin/messages', { method: 'POST', token, body: { everyone: true, kind: kind.value, text } });
-        sheet.show('Sent', p(`Sent to ${sent} ${sent === 1 ? 'person' : 'people'}.`));
-        await saved();
-      }, { label: 'Message to everyone of this type', action: 'Send to everyone' })];
-  });
+    const kind = select('Who to send to', options.map(([id, name]) => [id, `Every ${name.toLowerCase()}`]));
+    const text = el('textarea', { rows: 4, maxLength: 500 });
+    text.setAttribute('aria-label', 'Message');
+    const send = async () => {
+      const { sent } = await api('/v1/admin/messages', { method: 'POST', token, body: { everyone: true, kind: kind.value, text: text.value } });
+      sheet.close();
+      toast(`Sent to ${sent} ${sent === 1 ? 'person' : 'people'}`);
+      await saved();
+    };
+    const review = sheet.act('Review and send', () => {
+      if (!text.value.trim()) {
+        text.focus();
+        throw new Error('Write the message');
+      }
+      sheet.push('Check before sending', p(`To: ${kind.selectedOptions[0].textContent.toLowerCase()}`, 'muted'), el('div', { className: 'bubble', textContent: text.value.trim() }),
+        p('A message cannot be taken back once it is sent.', 'warn'), footbar(button('Go back', sheet.pop), sheet.act('Send now', send, 'primary')));
+    }, 'primary');
+    return [p('Each person gets it in their own messages, with a notification if they turned them on.', 'muted'), kind, text, footbar(review)];
+  }, { small: true });
+  if (chats) actions(button('Send to everyone', everyone), button('New message', start, 'primary'));
 
-  const search = input('Search messages', { type: 'search', maxLength: 40, placeholder: 'Name or words' });
-  const type = select('Show', [['', 'Every type'], ...options]);
   const list = el('div');
   const draw = () => {
-    const wanted = search.value.trim().toLowerCase();
-    const shown = threads.filter((t) => (!type.value || t.kind === type.value) && (!wanted || `${t.name} ${t.last}`.toLowerCase().includes(wanted)));
-    list.replaceChildren(section('Conversations', shown.map((t) => ({
-      icon: 'chat', label: t.name, hint: `${kinds[t.kind]} · ${t.from === 'junction' ? 'You: ' : ''}${t.last.slice(0, 60)} · ${when(t.at)}`,
-      end: t.unread ? badge(`${t.unread} new`, 'pending') : null, onclick: () => talk(t.kind, t.id, t.name),
-    })), threads.length ? 'Nothing matches.' : 'No messages yet.'));
+    const wanted = filters.value('q').toLowerCase();
+    const shown = threads.filter((t) => (!filters.value('type') || t.kind === filters.value('type')) && (filters.value('state') !== 'unread' || t.unread) && (!wanted || `${t.name} ${t.last}`.toLowerCase().includes(wanted)));
+    list.replaceChildren(table('Conversations', ['Name', 'Type', 'Last message', 'When', 'Status'], shown.map((t) => ({
+      id: `${t.kind}:${t.id}`, icon: 'chat', onclick: () => talk(t.kind, t.id, t.name),
+      cells: [t.name, kinds[t.kind], `${t.from === 'junction' ? 'You: ' : ''}${t.last.slice(0, 70)}${t.last.length > 70 ? '…' : ''}`, { text: ago(t.at), sort: -t.at }, t.unread ? badge(`${t.unread} new`, 'pending') : badge(t.from === 'junction' ? 'Waiting for them' : 'Read')],
+    })), threads.length ? 'No conversation matches.' : 'No conversations yet. Start one with New message.'));
   };
-  search.oninput = draw;
-  type.onchange = draw;
-  draw();
+  const filters = filterBar(draw, { q: input('Search', { type: 'search', maxLength: 40, placeholder: 'Name or words' }), type: select('Type of user', [['', 'Every type'], ...options]), state: select('Show', [['', 'All conversations'], ['unread', 'With new messages']]) });
+  if (chats) draw();
 
-  const open = queue.tickets.filter((t) => t.status === 'OPEN');
+  const open = tickets.filter((t) => t.status === 'OPEN');
+  const ticket = (t) => ({
+    id: t.id, icon: 'inApp', onclick: () => popup('Support request', (sheet) => ticketCard(t, () => token, async () => { sheet.close(); toast('Support request updated'); await saved(); }, true)),
+    cells: [t.subject, t.role, { text: when(t.at), sort: t.at }, badge(t.status === 'OPEN' ? 'Open' : 'Resolved', t.status === 'OPEN' ? 'pending' : 'approved')],
+  });
+  const newest = [...tickets].sort((a, b) => (b.status === 'OPEN') - (a.status === 'OPEN') || b.at - a.at);
   return el('div', {},
-    stats([['Conversations', threads.length], ['Replies to read', threads.reduce((n, t) => n + t.unread, 0), threads.some((t) => t.unread)], ['Open support requests', open.length, open.length > 0]]),
-    el('div', { className: 'actions' }, button('New message', start, 'compact'), button('Send to everyone', everyone, 'compact')),
-    el('div', { className: 'filters' }, search, type), list,
-    may('safety') ? section('Support requests', open.map((t) => ({
-      icon: 'inApp', label: t.subject, hint: `${t.role} · ${when(t.at)}`, end: badge(words(t.status), 'pending'),
-      onclick: () => popup('Support request', (sheet) => ticketCard(t, () => token, async () => { sheet.close(); await saved(); }, true)),
-    })), 'No support requests.') : null);
+    tiles([...(chats ? [{ label: 'Conversations', value: threads.length, icon: 'chat' }, { label: 'New messages to read', value: threads.reduce((n, t) => n + t.unread, 0), icon: 'bell', alert: threads.some((t) => t.unread) }] : []),
+      ...(may('safety') ? [{ label: 'Open support requests', value: open.length, icon: 'inApp', alert: open.length > 0 }] : [])]),
+    may('safety') ? el('section', { className: 'group-box' }, el('header', {}, el('h2', { textContent: 'Support requests' }), el('span', { className: 'count', textContent: String(open.length) })),
+      table('Support requests', ['Subject', 'From', 'Sent', 'Status'], newest.map(ticket), 'No support requests.')) : null,
+    chats ? el('section', { className: 'group-box' }, el('header', {}, el('h2', { textContent: 'Conversations' }), el('span', { className: 'count', textContent: String(threads.length) })), filters.node, list) : null);
 }
