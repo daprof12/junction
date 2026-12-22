@@ -53,6 +53,7 @@ export function createMap(places, { onSelect } = {}) {
   };
   const pickupPin = pin('from', 'A');
   const dropPin = pin('to', 'B');
+  const alertPin = pin('alert', '!');
   const carLayer = s('g');
   const stopLine = s('polyline', { class: 'm-route', fill: 'none' });
   const stopLayer = s('g');
@@ -65,7 +66,7 @@ export function createMap(places, { onSelect } = {}) {
   const root = s('svg', { viewBox: `0 0 ${W} ${H}`, class: 'livemap', role: 'group', 'aria-label': 'Live map of vehicles' },
     s('rect', { width: W, height: H, class: 'm-land' }), grid, lake,
     ...roads.map((r) => r.casing), ...roads.map((r) => r.road), ...labels.map((l) => l.node),
-    radius, radar, done, route, stopLine, pickupPin, dropPin, stopLayer, carLayer, badge, picker);
+    radius, radar, done, route, stopLine, pickupPin, dropPin, stopLayer, carLayer, alertPin, badge, picker);
 
   const camera = { x: 0, y: 0, z: 40 };
   let target = { ...camera };
@@ -98,6 +99,7 @@ export function createMap(places, { onSelect } = {}) {
     if (phase === 'IN_PROGRESS' && moving) return frameFor([moving, dropoff], 70);
     // Browsing: stay close to the pickup so nearby vehicles are easy to see.
     if (phase === 'BROWSE') return frameFor([pickup, ...state.vehicles.filter((v) => !v.dim && roadKm(v, pickup) < 5)], 64);
+    if (phase === 'SOS') return frameFor([state.alert, ...state.vehicles, pickup, dropoff].filter(Boolean));
     if (pickup && dropoff) return frameFor([pickup, dropoff]);
     if (me) return { ...frameFor([me]), z: 90 };
     // The desk has no pickup of its own, so it frames the vehicles.
@@ -190,6 +192,7 @@ export function createMap(places, { onSelect } = {}) {
       if (point) node.setAttribute('transform', `translate(${screen(point)})`);
     };
     movePin(pickupPin, picking?.kind === 'pickup' ? null : pickup);
+    movePin(alertPin, state.alert);
     movePin(dropPin, phase === 'BROWSE' || picking?.kind === 'dropoff' ? null : dropoff);
     show(picker, picking);
 

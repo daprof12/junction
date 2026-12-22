@@ -16,6 +16,7 @@ test('the desk offers a car and the driver decides', () => {
   const applied = [];
   const plan = { id: 'p1', companyId: 'c1', title: 'Salary', type: 'salary', open: true };
   const fleet = {
+    plans: new Map([['p1', plan]]),
     audit: [], notices: [], companies: new Map(), applications: new Map(), vehicles: new Map([['v1', { plate: 'ABC-1' }]]),
     openPlans: () => [plan], activeContract: () => null,
     freeCars: () => [{ id: 'v1', companyId: 'c1', companyName: 'Acme', vehicleClass: 'keke', make: 'Toyota' }],
@@ -25,12 +26,12 @@ test('the desk offers a car and the driver decides', () => {
   const matching = createMatching({ platform, fleet });
 
   assert.equal(matching.list().drivers.length, 1);
-  assert.throws(() => matching.answer('d1', true), { code: 'not_found' });
+  assert.throws(() => matching.answer('d1', { accept: true }), { code: 'not_found' });
   matching.propose('d1', { vehicleId: 'v1', planId: 'p1' });
-  matching.answer('d1', false);
+  matching.answer('d1', { accept: false });
   assert.equal(applied.length, 0);
   matching.propose('d1', { vehicleId: 'v1', planId: 'p1' });
-  matching.answer('d1', true);
+  matching.answer('d1', { accept: true });
   assert.deepEqual(applied, [['d1', 'p1', true, 'v1']]);
 
   driver.onboarding = { kind: 'rent_to_drive' };

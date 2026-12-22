@@ -185,10 +185,20 @@ export class Wallet {
     const mine = this.#mine(kind, id);
     const entries = mine.filter((e) => e.status !== 'CHECKOUT').map(({ id: entryId, at, type, amountKobo, shownKobo, note, ref, status }) => ({ id: entryId, at, type, amountKobo: shownKobo ?? amountKobo, note, ref, status }));
     const lines = [...this.#activity(kind, id), ...entries].sort((a, b) => b.at - a.at).slice(0, 200);
+    // The last 30 days by kind of money, for the summary. Requests still waiting are left out.
+    const since = this.platform.now() - 30 * 86_400_000;
+    const moved = [...this.#activity(kind, id), ...mine.filter((e) => !e.status || e.status === 'DONE' || e.status === 'PAID')]
+      // Cars we manage are one running total, not a line for each day.
+      .filter((l) => l.at >= since && l.type !== 'managed');
+    const month = { inKobo: sum(moved.filter((l) => l.amountKobo > 0), (l) => l.amountKobo), outKobo: sum(moved.filter((l) => l.amountKobo < 0), (l) => Math.abs(l.amountKobo)), kinds: {} };
+    for (const l of moved) {
+      const at = `${l.type}:${l.amountKobo > 0 ? 'in' : 'out'}`;
+      month.kinds[at] = (month.kinds[at] ?? 0) + Math.abs(l.amountKobo);
+    }
     // Payments started today that we have not heard back about.
     const unfinished = mine.filter((e) => e.status === 'CHECKOUT' && this.platform.now() - e.at < 86_400_000).slice(-3).map((e) => ({ reference: e.ref, amountKobo: e.amountKobo }));
     return {
-      balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto, unfinished,
+      kind, balanceKobo: this.balance(kind, id), availableKobo: this.available(kind, id), payInto: this.payInto, unfinished, month,
       limitKobo: kind === 'driver' ? this.limitKobo : 0, companyFeeBps: kind === 'company' ? this.companyFeeBps : 0, lines,
     };
   }
@@ -287,6 +297,15 @@ export class Wallet {
 
   createPin(kind, id, pin) {
     setPin(this.pins, `${kind}:${id}`, pin);
+  }
+
+  // The old PIN proves it is the same person. A refused new one leaves the old one in place.
+  changePin(kind, id, current, pin) {
+    this.confirmPin(kind, id, current);
+    const key = `${kind}:${id}`;
+    const fresh = new Map();
+    setPin(fresh, key, pin);
+    this.pins.set(key, fresh.get(key));
   }
 
   confirmPin(kind, id, pin) {

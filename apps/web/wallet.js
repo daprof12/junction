@@ -1,8 +1,11 @@
 // The wallet, for riders, drivers and car owners: balance, adding money, withdrawing and history.
-import { api, button, card, el, empty, h2, modal, naira, p, row } from '/common.js';
-import { filePreview } from '/widgets.js';
+import { api, button, card, el, empty, h2, menuRow, modal, naira, p, row, stats } from '/common.js';
+import { lengths } from '/charts.js';
+import { icon } from '/icons.js';
+import { downloadCsv, filePreview } from '/widgets.js';
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short', year: 'numeric' });
+const time = (t) => new Date(t).toLocaleTimeString('en-NG', { timeZone: 'Africa/Lagos', timeStyle: 'short' });
 const when = (t) => new Date(t).toLocaleString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium', timeStyle: 'short' });
 const STATUS = { PENDING: 'Waiting for confirmation', REQUESTED: 'Waiting to be paid', SENDING: 'On its way', REJECTED: 'Not accepted', PAID: 'Paid', DONE: 'Successful' };
 const QUICK = [1000, 2000, 5000, 10000];
@@ -80,15 +83,21 @@ function addMoney(w, post, redraw) {
 
 // ---- withdraw ----
 // Identity, then PIN, then bank account, then amount, then confirm.
-function withdraw(token, post, redraw) {
-  const box = modal('Withdraw', redraw);
+// With setUp, the same steps get someone ready to withdraw and stop before the amount.
+function withdraw(token, post, redraw, { setUp = false, changeBank = false } = {}) {
+  const name = changeBank ? 'Your bank account' : setUp ? 'Get ready to withdraw' : 'Withdraw';
+  const box = modal(name, redraw);
   const load = () => api('/v1/wallet', { token });
 
   async function next() {
     const w = await load();
     if (w.identity.status !== 'APPROVED') return identityStep(w);
     if (!w.hasPin) return pinStep();
-    if (!w.bank) return bankStep(w);
+    if (!w.bank || changeBank) {
+      changeBank = false;
+      return bankStep(w);
+    }
+    if (setUp) return receipt(box, 'You are ready to withdraw', [['Account', w.bank.accountName], ['Bank', `${w.bank.bankName} ····${w.bank.last4}`]]);
     return amountStep(w);
   }
 
@@ -175,8 +184,18 @@ function withdraw(token, post, redraw) {
       }, 'primary'), box.act('Back', () => amountStep(w, typed), 'link'));
   }
 
-  box.show('Withdraw', p('Loading…', 'muted'));
-  next().catch((e) => box.show('Withdraw', p(e.message, 'warn')));
+  box.show(name, p('Loading…', 'muted'));
+  next().catch((e) => box.show(name, p(e.message, 'warn')));
+}
+
+function changePin(post, redraw) {
+  const box = modal('Change your PIN', redraw);
+  const [old, first, again] = [pinInput('Your PIN now'), pinInput('New 4-digit PIN'), pinInput('Type the new PIN again')];
+  box.show('Change your PIN', old, first, again, box.act('Save new PIN', async () => {
+    if (first.value !== again.value) throw new Error('The two new PINs are different');
+    await post('pin/change', { current: old.value, pin: first.value });
+    receipt(box, 'PIN changed', [['Use it from', 'Your next withdrawal']]);
+  }, 'primary'), p('Forgotten it? Contact support to have it reset.', 'muted'));
 }
 
 // What happened to a payment the person has just come back from.
@@ -201,20 +220,79 @@ export async function walletCard(token, redraw) {
     returned = null;
   }
   const owes = w.balanceKobo < 0;
+  // Someone nearby may be able to see the screen, so the balance can be covered.
+  const amount = el('div', { className: 'money' });
+  const cover = el('button', { type: 'button', className: 'cover' });
+  const paint = () => {
+    const hidden = localStorage.getItem('hideBalance') === '1';
+    amount.textContent = hidden ? '₦ ••••' : naira(Math.abs(w.balanceKobo));
+    cover.replaceChildren(icon(hidden ? 'eyeOff' : 'eye'));
+    cover.setAttribute('aria-label', hidden ? 'Show the balance' : 'Hide the balance');
+  };
+  cover.onclick = () => {
+    localStorage.setItem('hideBalance', localStorage.getItem('hideBalance') === '1' ? '' : '1');
+    paint();
+  };
+  paint();
 
-  const summary = card(h2('Wallet'), el('div', { className: 'money', textContent: naira(Math.abs(w.balanceKobo)) }),
-    p(owes ? 'You owe Junction. Add money to clear it.' : 'Your balance.', owes ? 'warn' : 'muted'),
+  const summary = el('section', { className: 'hero' }, el('div', { className: 'itemhead' }, p(owes ? 'You owe Junction' : 'Wallet balance', 'muted'), cover), amount,
+    owes ? p('Add money to clear it. Our fees come out of this wallet.', 'muted') : null,
     w.availableKobo !== w.balanceKobo ? p(`${naira(Math.max(0, w.availableKobo))} free to use. The rest is held for your ride.`, 'muted') : null,
     w.limitKobo ? p(`You can go online while you owe no more than ${naira(w.limitKobo)}.`, 'muted') : null,
-    w.companyFeeBps ? p(`Junction keeps ${w.companyFeeBps / 100}% of what you earn from drivers. Cars we manage pay the management fee instead.`, 'muted') : null,
-    w.canMove ? el('div', { className: 'actions' },
-      button('Add money', () => addMoney(w, post, redraw), 'primary'),
-      button('Withdraw', () => withdraw(token, post, redraw))) : null);
+    w.canMove ? null : p('Only the owner can add or withdraw money.', 'muted'));
 
-  return el('div', { className: 'wallet' }, summary,
+  const views = { Activity: () => historyCard(w, post, redraw), 'Last 30 days': () => monthCard(w), Account: () => accountCard(w, token, post, redraw) };
+  const body = el('div');
+  const tabs = el('nav', { className: 'tabs' }, ...Object.keys(views).map((name) => el('button', { type: 'button', textContent: name, onclick: () => { tab = name; draw(); } })));
+  tabs.setAttribute('aria-label', 'Wallet');
+  const draw = () => {
+    for (const b of tabs.children) b.setAttribute('aria-pressed', String(b.textContent === tab));
+    body.replaceChildren(views[tab]());
+  };
+  draw();
+
+  return el('div', { className: 'wallet' }, el('div', {}, summary, w.canMove ? el('div', { className: 'heroactions' },
+    button('Add money', () => addMoney(w, post, redraw), 'primary'), button('Withdraw', () => withdraw(token, post, redraw))) : null),
     ...w.unfinished.map((u) => card(row('Payment not finished', naira(u.amountKobo)),
       button('Check payment', () => showResult(token, u.reference, redraw)))),
-    historyCard(w, post, redraw));
+    el('div', {}, tabs, body));
+}
+
+let tab = 'Activity'; // kept while the page is open
+
+const KIND_NAMES = {
+  'topup:in': 'Money you added', 'payment:in': 'Payments received', 'payment:out': 'Payments', 'withdrawal:out': 'Withdrawals', 'fare:in': 'Fares paid by wallet', 'fare:out': 'Trip fares',
+  'fee:out': 'Junction’s commission', 'share:in': 'Your share of trips', 'share:out': 'Company share', 'adjustment:in': 'Corrections', 'adjustment:out': 'Corrections',
+};
+function monthCard(w) {
+  const { inKobo, outKobo, kinds } = w.month;
+  const list = (way) => Object.entries(kinds).filter(([key]) => key.endsWith(`:${way}`)).sort((a, b) => b[1] - a[1])
+    .map(([key, kobo]) => [w.kind === 'rider' && key === 'fee:out' ? 'Cancellation fees' : KIND_NAMES[key] ?? key.split(':')[0], kobo, naira(kobo)]);
+  if (!inKobo && !outKobo) return card(empty('No money has moved in the last 30 days.'));
+  const [came, went] = [list('in'), list('out')];
+  return el('div', {}, stats([['Money in', naira(inKobo)], ['Money out', naira(outKobo)]]),
+    came.length ? card(h2('Where it came from'), lengths(came)) : null, went.length ? card(h2('Where it went'), lengths(went)) : null,
+    p(`Requests still waiting are not counted.${w.lines.some((l) => l.type === 'managed') ? ' Cars we manage for you are under Activity.' : ''}`, 'muted'));
+}
+
+// What has to be in place before money can leave the wallet, and where to change it.
+function accountCard(w, token, post, redraw) {
+  const { identity } = w;
+  const [word, tone] = { APPROVED: ['Checked', 'approved'], PENDING: ['Being checked', 'pending'], REJECTED: ['Not accepted', 'bad'], MISSING: ['Needed', 'pending'] }[identity.status];
+  const mark = (text, kind) => el('span', { className: `badge ${kind}`, textContent: text });
+  const setUp = () => withdraw(token, post, redraw, { setUp: true });
+  const ready = identity.status === 'APPROVED' && w.hasPin && w.bank;
+  const line = (row) => {
+    const node = menuRow(row);
+    node.disabled = !row.onclick;
+    return node;
+  };
+  return el('div', { className: 'menu' }, p(ready ? 'You are ready to withdraw.' : 'Three things are needed before you can withdraw.', 'muted'),
+    line({ icon: 'Account', label: identity.business ? 'Business name' : 'Name on your NIN', hint: identity.name || 'Money is only paid to an account in your name', end: mark(word, tone), onclick: w.canMove && !identity.business && ['MISSING', 'REJECTED'].includes(identity.status) ? setUp : null }),
+    line({ icon: 'lock', label: 'Wallet PIN', hint: w.hasPin ? 'Change your PIN' : 'You enter it when money leaves', end: mark(w.hasPin ? 'Set' : 'Needed', w.hasPin ? 'approved' : 'pending'), onclick: !w.canMove ? null : w.hasPin ? () => changePin(post, redraw) : setUp }),
+    line({ icon: 'building', label: 'Bank account', hint: w.bank ? `${w.bank.accountName} · ${w.bank.bankName} ····${w.bank.last4}` : 'Where withdrawals are paid', end: mark(w.bank ? 'Saved' : 'Needed', w.bank ? 'approved' : 'pending'), onclick: !w.canMove ? null : w.bank ? () => withdraw(token, post, redraw, { setUp: true, changeBank: true }) : setUp }),
+    w.companyFeeBps ? p(`Junction keeps ${w.companyFeeBps / 100}% of what you earn from drivers. Cars we manage pay the management fee instead.`, 'muted') : null,
+    w.canMove && !ready ? button('Get ready to withdraw', setUp, 'primary') : null);
 }
 
 const TYPES = [['', 'All types'], ['topup payment', 'Money added'], ['withdrawal', 'Withdrawals'], ['fare', 'Trip fares'], ['fee', 'Commission'], ['share managed', 'Earnings from cars'], ['adjustment', 'Corrections']];
@@ -223,7 +301,7 @@ const PERIODS = [['', 'Any time'], ['7', 'Last 7 days'], ['30', 'Last 30 days'],
 const filter = { text: '', type: '', way: '', days: '' };
 
 function historyCard(w, post, redraw) {
-  if (!w.lines.length) return card(h2('History'), empty('Nothing yet. Money in and out shows here.'));
+  if (!w.lines.length) return empty('Nothing yet. Money in and out shows here.');
   const search = input('Search by description, amount or reference', { type: 'search', value: filter.text, maxLength: 40 });
   const type = select('Type', TYPES);
   const way = select('Direction', [['', 'In and out'], ['in', 'Money in'], ['out', 'Money out']]);
@@ -253,16 +331,17 @@ function historyCard(w, post, redraw) {
   };
 
   const line = (l) => {
-    const node = el('button', { type: 'button', className: 'entry', onclick: () => open(l) },
-      row(l.note, signed(l.amountKobo)), el('span', { className: 'muted', textContent: [day(l.at), l.status && l.status !== 'DONE' ? STATUS[l.status] : ''].filter(Boolean).join(' · ') }));
-    return node;
+    return el('button', { type: 'button', className: 'entry', onclick: () => open(l) },
+      row(l.note, signed(l.amountKobo)), el('span', { className: 'muted', textContent: [time(l.at), l.status && !['DONE', 'PAID'].includes(l.status) ? STATUS[l.status] : ''].filter(Boolean).join(' · ') }));
   };
 
   const more = button('Show more', () => { shown += 10; draw(); });
   function draw() {
     const lines = found();
-    count.textContent = `${lines.length} ${lines.length === 1 ? 'transaction' : 'transactions'}`;
-    list.replaceChildren(...(lines.length ? lines.slice(0, shown).map(line) : [empty('Nothing matches. Try another search or filter.')]));
+    count.textContent = `${lines.length} ${lines.length === 1 ? 'transaction' : 'transactions'}${w.lines.length === 200 ? ', from your latest 200' : ''}`;
+    let last = '';
+    const byDay = (l) => (day(l.at) === last ? [line(l)] : [el('h3', { textContent: (last = day(l.at)) }), line(l)]);
+    list.replaceChildren(...(lines.length ? lines.slice(0, shown).flatMap(byDay) : [empty('Nothing matches. Try another search or filter.')]));
     more.hidden = shown >= lines.length;
   }
   const change = () => {
@@ -273,5 +352,7 @@ function historyCard(w, post, redraw) {
   search.oninput = change;
   for (const node of [type, way, days]) node.onchange = change;
   draw();
-  return card(h2('History'), search, el('div', { className: 'filters' }, type, way, days), count, list, more);
+  const save = button('Download these (CSV)', () => downloadCsv('junction-wallet.csv', [['Date', 'What', 'Amount', 'Status', 'Reference'],
+    ...found().map((l) => [when(l.at), l.note, l.amountKobo / 100, STATUS[l.status] ?? STATUS.DONE, l.ref ?? ''])]));
+  return el('div', { className: 'daylist' }, search, el('div', { className: 'filters' }, type, way, days), count, list, more, save);
 }

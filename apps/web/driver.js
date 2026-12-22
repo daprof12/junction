@@ -1,4 +1,4 @@
-import { $, api, button, card, el, h2, naira, p, render, row, menu, screenRow } from '/common.js';
+import { $, api, button, card, el, empty, h2, naira, p, render, row, menu, screenRow, stats } from '/common.js';
 import { carName } from '/car.js';
 import { callKit } from '/call.js';
 import { icon } from '/icons.js';
@@ -6,7 +6,10 @@ import { createMap } from '/map.js';
 import { deleteAccount, documentsCard, driverProfile } from '/profile.js';
 import { chatPanel, driverSharedCards } from '/shared.js';
 import { signUpForm } from '/signup.js';
-import { accountPage, bottomNav, earningsPage, ratingCard, signInCard, tripsPage, walletPage } from '/account.js';
+import { accountPage, bottomNav, ratingCard, signInCard, walletPage } from '/account.js';
+import { tripsPage } from '/trips.js';
+import { earningsPage } from '/earnings.js';
+import { agreedText, agreeTo, loadTerms, planCard, termsLink } from '/plans.js';
 import { cameBack } from '/wallet.js';
 import { checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, WAYS, helpMenu } from '/widgets.js';
 import { inboxCard, pushOff } from '/messaging.js';
@@ -20,12 +23,13 @@ let map = null;
 let chat = null; // kept between redraws so a half-typed message survives
 let call = null;
 const riderCalls = new Map(); // one per passenger on a shared ride
+let terms = null; // the standard terms for rented and drive-to-own cars
 let skipped = null; // a passenger the driver chose not to rate
 
 // Shows the driver where they are, and the pickup and drop-off of the job in front of them.
 function drawMap(s) {
-  // Until approval there is nothing to see on a map, and it would push the next step off screen.
-  $('map').hidden = !s?.driver.verified && !s?.trip;
+  // With nobody to drive to, a map would only push the next step off screen.
+  $('map').hidden = !s || !(s.driver.online || s.trip || s.offer);
   if (!s) return;
   const d = s.driver;
   const job = s.offer ?? s.trip;
@@ -45,19 +49,25 @@ async function register() {
   render('register', () => [form]);
 }
 
+const tabTo = (name) => [...document.querySelectorAll('.bottomnav button')].find((b) => b.textContent === name).click();
+
 // What is left before a new driver can take rides.
 function signUpCard(signUp) {
   const next = signUp.steps.findIndex((x) => !x.done);
   return card(h2('Finish signing up'), p(WAYS.find(([id]) => id === signUp.kind)[1], 'muted'),
     el('ol', { className: 'todo' }, ...signUp.steps.map((x, i) => el('li', { className: x.done ? 'done' : i === next ? 'now' : '' },
       el('strong', { textContent: x.label }), x.done ? el('span', { className: 'muted', textContent: 'Done' }) : x.note ? el('span', { className: 'muted', textContent: x.note }) : null))),
-    button('My documents', () => [...document.querySelectorAll('.bottomnav button')].find((b) => b.textContent === 'Account').click(), 'primary'));
+    button('My documents', () => tabTo('Account'), 'primary'));
 }
 
 // A car the operations team has found. Accepting applies to the company that owns it.
 function proposalCard({ car, plate, companyName, plan }) {
-  return card(h2('A car for you'), row('Car', `${car} · ${plate}`), row('Company', companyName), row('Offer', plan.title), p(plan.description, 'muted'), ...planTerms(plan),
-    button('Accept these terms and apply', () => post('/v1/me/proposal', { accept: true }), 'primary'),
+  const agree = agreeTo(plan.type, terms);
+  return card(h2('A car for you'), row('Car', `${car} · ${plate}`), row('Company', companyName), row('Offer', plan.title), p(plan.description, 'muted'), ...planTerms(plan), agree.node,
+    button('Accept and apply', () => {
+      if (!agree.box.checked) throw new Error('Tick the box to say you accept the terms');
+      return post('/v1/me/proposal', { accept: true, termsVersion: agree.value().termsVersion });
+    }, 'primary'),
     button('No thanks', () => post('/v1/me/proposal', { accept: false })));
 }
 
@@ -165,42 +175,46 @@ function show(s) {
     if (!riderCalls.has(x.orderId)) riderCalls.set(x.orderId, callKit(token, x.orderId, x.name));
   }
   const sharedKey = JSON.stringify([s.shared.accepts, s.shared.request?.orderId, s.shared.stops, s.shared.riders.map((x) => [x.orderId, x.state])]);
-  const key = `${JSON.stringify(s.signUp)}:${sharedKey}:${first}:${d.verified}:${d.hasVehicle}:${d.plate}:${d.online}:${s.offer?.id}:${s.trip?.id}:${s.trip?.state}:${s.unrated?.id}:${skipped}:${s.earningsKobo}:${d.rangeKm}`;
+  const key = `${JSON.stringify(s.signUp)}:${sharedKey}:${first}:${d.verified}:${d.hasVehicle}:${d.plate}:${d.online}:${s.offer?.id}:${s.trip?.id}:${s.trip?.state}:${s.unrated?.id}:${skipped}:${JSON.stringify([s.money, d.rating, d.offered, d.accepted, s.plan && [s.plan.contractId, s.plan.chargedKobo, s.plan.paidKobo]])}:${d.rangeKm}:${d.online && place}`;
   $('home').classList.toggle('focus', !!(s.offer || s.shared.request));
   $('home').classList.toggle('riding', !!(s.trip || s.shared.riders.length));
   render(key, () => {
-    const summary = el('section', { className: 'hero' },
-      p('You have earned', 'muted'), el('div', { className: 'money', textContent: naira(s.earningsKobo) }),
-      row([d.name, d.plate].filter(Boolean).join(' · '), d.operatorName), carName(d) ? row('Your car', carName(d)) : null,
-      row('Trips', String(s.trips)), d.ev ? row('Range left', `${d.rangeKm} km`) : null);
+    const { today, week } = s.money;
+    const summary = (...more) => el('section', { className: 'hero' }, ...more,
+      p('Kept today', 'muted'), el('div', { className: 'money', textContent: naira(today.netKobo) }),
+      p(`${today.trips} ${today.trips === 1 ? 'trip' : 'trips'} today · ${naira(week.netKobo)} this week`, 'muted'));
     if (s.offer) return [offerCard(s.offer)];
-    if (together) return [...driverSharedCards(s.shared, shared, mapsLink, (id) => raiseSos(token, id), (id) => riderCalls.get(id)?.node), chat?.node, summary];
+    if (together) return [...driverSharedCards(s.shared, shared, mapsLink, (id) => raiseSos(token, id), (id) => riderCalls.get(id)?.node), chat?.node, summary()];
     const rate = s.unrated && !s.trip && s.unrated.id !== skipped
       ? el('div', {}, ratingCard(token, s.unrated.id, `Rate your passenger to ${s.unrated.to}`), button('Not now', () => { skipped = s.unrated.id; return refresh(); }))
       : null;
-    if (s.trip) return [...tripCards(s.trip), chat?.node, summary];
+    if (s.trip) return [...tripCards(s.trip), chat?.node, summary()];
     const where = options(places.map((x) => [x.id, x.label]));
     where.value = place;
     where.onchange = () => {
       place = where.value;
       if (d.online) post('/v1/drivers/me/presence', { online: true, location: here() });
     };
-    if (s.signUp) return [summary, inboxCard(token), s.signUp.proposal ? proposalCard(s.signUp.proposal) : null, signUpCard(s.signUp)];
+    if (s.signUp) return [s.signUp.proposal ? proposalCard(s.signUp.proposal) : null, signUpCard(s.signUp), s.plan ? planCard(s.plan) : null, inboxCard(token)];
     if (!d.verified) {
-      return [summary, card(h2(d.rejection ? 'Not approved' : 'Under review'),
+      return [card(h2(d.rejection ? 'Not approved' : 'Under review'),
         p(d.rejection || 'We check your documents before you can drive. Upload any that are still missing.', 'warn'),
-        button('My documents', () => [...document.querySelectorAll('.bottomnav button')].find((b) => b.textContent === 'Account').click(), 'primary'))];
+        button('My documents', () => tabTo('Account'), 'primary'))];
     }
-    if (!d.hasVehicle) return [summary, card(h2('You need a vehicle'), p('Open “Work plans” below and apply to a company.'))];
-    return [rate, inboxCard(token), card(
-      h2(d.online ? 'You are online' : 'You are offline'),
-      p(d.online ? 'Waiting for requests from every connected source.' : 'Go online to receive requests.', 'muted'),
-      ...field('where', 'Your area (stands in for GPS)', where),
+    if (!d.hasVehicle) return [card(h2('You need a car'), p('Open “My car plan” below to see what companies are offering.'))];
+    const status = el('div', { className: 'itemhead' }, el('strong', { className: `status ${d.online ? 'on' : ''}`, textContent: d.online ? `Online in ${here()?.label ?? 'your area'}` : 'You are offline' }),
+      el('span', { className: 'muted', textContent: [d.plate, carName(d)].filter(Boolean).join(' · ') }));
+    return [el('div', {}, summary(status), el('div', { className: 'heroactions' },
       button(d.online ? 'Go offline' : 'Go online', () => post('/v1/drivers/me/presence', { online: !d.online, location: here() }), d.online ? '' : 'primary'),
+      button('See earnings', () => tabTo('Earnings')))),
+    rate, s.plan ? planCard(s.plan) : null,
+    stats([['Your rating', `★ ${d.rating}`], ['Requests accepted', d.offered ? `${Math.round((d.accepted / d.offered) * 100)}%` : 'None yet'], ['Trips completed', s.trips], d.ev ? ['Range left', `${d.rangeKm} km`] : ['Trips this week', s.money.week.trips]]),
+    card(h2('How you work'),
+      ...field('where', 'Your area (stands in for GPS)', where),
       ['economy', 'comfort', 'keke'].includes(d.vehicleClass)
         ? checkbox('Accept shared rides (passengers book seats one by one)', s.shared.accepts, (v) => post('/v1/drivers/me/presence', { online: d.online, shared: v, location: here() })).node : null,
-      p('This does not switch you off inside apps that are not connected to Junction.', 'muted'),
-    ), summary];
+      p('Going offline here does not switch you off inside apps that are not connected to Junction.', 'muted'),
+    ), inboxCard(token)];
   });
   if (s.offer && $('countdown')) {
     $('countdown').textContent = `${s.offer.secondsLeft} seconds to answer`;
@@ -218,21 +232,26 @@ function show(s) {
 
 async function loadWork(box) {
   const [plans, work] = await Promise.all([api('/v1/plans', { token }), api('/v1/drivers/me/work', { token })]);
-  const statements = work.contracts.map((s) => card(h2(`${s.companyName} · ${s.plate}`), p(s.status.toLowerCase(), 'muted'),
-    ...planTerms(s.terms), row('Charged so far', naira(s.chargedKobo)), row('Paid', naira(s.paidKobo)), row('You owe', naira(s.arrearsKobo)),
-    s.toOwnKobo !== null ? row('Left before the car is yours', naira(s.toOwnKobo)) : null));
+  const date = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium' });
+  const salary = (s) => s.terms.type === 'salary';
+  const statements = work.contracts.sort((a, b) => b.startedAt - a.startedAt).map((s) => el('div', {}, planCard(s,
+    row(salary(s) ? 'Salary paid to you' : 'Charged so far', naira(salary(s) ? s.paidKobo : s.chargedKobo)), salary(s) ? null : row('Paid so far', naira(s.paidKobo)), row('Started', date(s.startedAt)), s.endedAt ? row('Ended', date(s.endedAt)) : null),
+  el('details', { className: 'card' }, el('summary', { textContent: 'Payments recorded' }),
+    ...(s.payments.length ? s.payments.toReversed().map((x) => row(`${date(x.at)} · ${x.ref}`, naira(x.amountKobo))) : [p(s.terms.depositKobo ? 'Only the deposit so far.' : 'None yet.', 'muted')])),
+  el('details', { className: 'card' }, el('summary', { textContent: 'What you agreed' }), p(s.terms.description), ...planTerms(s.terms), row('Accepted', agreedText(s.agreed, s.terms.type)),
+    terms.types[s.terms.type] ? termsLink(s.terms.type, 'Read the full terms') : null)));
   const active = work.contracts.some((s) => s.status === 'ACTIVE');
   const offers = active ? [] : plans.map((plan) => {
-    const agree = el('input', { type: 'checkbox' });
+    const agree = agreeTo(plan.type, terms);
     const mine = work.applications.find((a) => a.planId === plan.id && a.status === 'APPLIED');
     return card(h2(plan.title), p(plan.companyName, 'muted'), p(plan.description), ...planTerms(plan),
-      mine ? p('Applied. Waiting for the company.', 'warn') : el('label', { className: 'check' }, agree, ' I have read and accept these terms'),
+      mine ? p('Applied. Waiting for the company.', 'warn') : agree.node,
       mine ? null : button('Apply', async () => {
-        await api(`/v1/plans/${plan.id}/apply`, { method: 'POST', token, body: { acceptTerms: agree.checked } });
+        await api(`/v1/plans/${plan.id}/apply`, { method: 'POST', token, body: agree.value() });
         await loadWork(box);
       }, 'primary'));
   });
-  box.replaceChildren(...statements, ...offers);
+  box.replaceChildren(...statements, ...(active || offers.length ? offers : [empty('No company is offering work right now.')]));
 }
 
 async function loadBonuses(box) {
@@ -312,7 +331,7 @@ async function loadCar(section, box) {
 
 function panels() {
   $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Earnings', 'Wallet', 'Account'], openTab));
-  if (cameBack) [...$('nav').querySelectorAll('button')].find((b) => b.textContent === 'Wallet').click();
+  if (cameBack) tabTo('Wallet');
   // Each screen is filled as it opens.
   const screen = (load) => () => {
     const box = el('div');
@@ -324,7 +343,7 @@ function panels() {
   loadCar(car, el('div')).catch(() => {});
   $('extra').replaceChildren(menu('More', car,
     screenRow({ icon: 'Wallet', label: 'Bonuses and campaigns', hint: 'Extra money you can earn', build: screen(loadBonuses) }),
-    screenRow({ icon: 'doc', label: 'Work plans and my statement', hint: 'Company cars, payments and what you owe', build: screen(loadWork) })));
+    screenRow({ icon: 'doc', label: 'My car plan', hint: 'Company cars on offer, your payments and terms', build: screen(loadWork) })));
 }
 
 async function refresh() {
@@ -347,7 +366,7 @@ async function poll() {
 }
 
 try {
-  places = await api('/v1/places');
+  [places, terms] = await Promise.all([api('/v1/places'), loadTerms()]);
   map = createMap(places);
   $('map').append(map.node);
   if (!token) askSignIn();

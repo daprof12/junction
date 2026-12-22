@@ -41,7 +41,7 @@ test('the bell tells each role about its own work, and only an SOS stays unread'
   const seen = await news(call, safety.token);
   assert.equal(seen.unread, 2);
   assert.equal(seen.items[0].urgent, true, 'the SOS comes first');
-  assert.deepEqual(seen.pages, { Dashboard: 1, Messages: 1 });
+  assert.deepEqual(seen.pages, { Safety: 1, Messages: 1 });
   assert.equal((await news(call, money.token)).total, 0, 'finance is not told about safety work');
 
   await new Promise((r) => setTimeout(r, 5));

@@ -6,10 +6,12 @@ import { ago, viewSwitch } from '/ops-ui.js';
 // Each page with the permissions that open it. The server enforces the same rules.
 export const PAGES = [
   { name: 'Dashboard', icon: 'Home', needs: [], note: 'What needs you now, and how today is going.' },
+  { name: 'Safety', icon: 'alert', needs: ['safety'], title: 'SOS alerts', note: 'Who needs help, how to reach them, and what was done.' },
   { name: 'Messages', icon: 'chat', needs: ['messages', 'safety'], note: 'Every conversation with every kind of user.' },
   { name: 'Live', icon: 'pin', needs: ['safety', 'fleet'], title: 'Live map', note: 'Drivers and trips as they happen.' },
   { name: 'Trips', icon: 'Trips', needs: ['safety'], note: 'Every booking, whatever became of it.' },
   { group: 'People', name: 'Users', icon: 'people', needs: ['users'], note: 'Passengers, drivers, companies and car owners.' },
+  { name: 'Sign-ups', icon: 'flag', needs: ['verify', 'fleet_view'], title: 'Driver sign-ups', note: 'How each driver joined, how far they have got, and whose move it is.' },
   { name: 'Team', icon: 'team', needs: ['staff'], title: 'Team and roles', note: 'Who can sign in here, and what each person may do.' },
   { group: 'Operations', name: 'Fleet', icon: 'car', needs: ['fleet_view'], title: 'Managed fleet', note: 'Cars and drivers our team looks after for their owners.' },
   { name: 'Insurers', icon: 'umbrella', needs: ['fleet_view'], note: 'Insurance companies, their cover, claims and bills.' },

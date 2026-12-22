@@ -7,6 +7,8 @@ import { vendorsScreen } from '/ops-vendors.js';
 import { teamScreen, usersScreen, walletScreen } from '/ops-team.js';
 import { messagesScreen } from '/ops-messages.js';
 import { createDashboard } from '/ops-dashboard.js';
+import { safetyScreen } from '/ops-safety.js';
+import { signUpsScreen } from '/ops-signups.js';
 import { profileScreen } from '/ops-profile.js';
 import { PAGES, createShell, slug } from '/ops-shell.js';
 import { pushOff } from '/messaging.js';
@@ -43,16 +45,18 @@ async function open(name, record) {
   $('view').hidden = !home;
   $('screen').hidden = home;
   if (home) await load();
-  else if (page.name === 'Live') {
-    const screen = liveScreen(token, may('safety'));
+  else if (['Live', 'Safety'].includes(page.name)) {
+    // These two keep themselves up to date while they are open.
+    const screen = page.name === 'Live' ? liveScreen(token, may('safety')) : safetyScreen(token, may, () => screen.update().then(shell.refresh));
     $('screen').replaceChildren(screen.node);
     await screen.update();
-    if (current === 'Live') live = screen;
+    if (current === page.name) live = screen;
   } else {
     // A page puts its main buttons beside the title.
     const actions = (...buttons) => { if (current === page.name) $('pageactions').replaceChildren(...buttons.filter(Boolean)); };
     const node = await {
       Trips: () => tripsScreen(token, actions), Users: () => usersScreen(token, may), Wallets: () => walletScreen(token, actions), Team: () => teamScreen(token, me, actions),
+      'Sign-ups': () => signUpsScreen(token, again, may, (to, id) => open(to, id).catch(fail)),
       Fleet: () => fleetScreen(token, again), Messages: () => messagesScreen(token, again, may, actions),
       Insurers: () => vendorsScreen(token, 'insurer', again, may, actions), Workshops: () => vendorsScreen(token, 'workshop', again, may, actions),
       Pricing: () => pricingScreen(token, again),

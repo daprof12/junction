@@ -1,6 +1,7 @@
 // The dashboard for car owners and companies. Every action opens a short pop-up flow;
 // the pages underneath only show where things stand.
 import { $, api, board, button, card, el, empty, h2, modal, naira, p, render, row, skeleton, stats, backStep, menu, screenRow } from '/common.js';
+import { agreedText, termsLink } from '/plans.js';
 import { cameBack, walletCard } from '/wallet.js';
 import { carPicture, colourPicker, makePicker, CLASS_NAMES, FUEL_NAMES, SIDE_NAMES } from '/car.js';
 import { car3dPicture } from '/car3d.js';
@@ -270,7 +271,31 @@ function newPlan() {
     }, 'primary'), box.act('Back', typeStep, 'link'));
   }
 
+  // The standard terms leave these to the offer, so each one has to be answered.
+  const answer = (placeholder) => el('input', { maxLength: 100, placeholder });
+  const costs = answer('e.g. You pay fuel. We pay servicing and insurance.');
+  const notice = answer('e.g. 7 days, from either side');
+  const deposited = answer('e.g. Within 7 days, less unpaid rent and damage');
+  const early = answer('e.g. Nothing, or half of what you paid');
+  const papers = answer('e.g. We pay');
+  const asked = () => ({
+    rent_to_drive: [['Fuel, repairs and insurance', costs], ['Notice to end', notice], ['Deposit back', deposited]],
+    drive_to_own: [['Fuel, repairs and insurance', costs], ['Notice to end', notice], ['Money back if it ends early', early], ['Registration when it becomes yours', papers]],
+  }[plan.type] ?? []);
+  function termsStep() {
+    if (!title.value) title.value = nameOf(PLAN_NAMES, plan.type);
+    const questions = asked();
+    box.show('Your conditions', p('Drivers also accept Junction’s standard terms. Those leave these points to you.', 'muted'), termsLink(plan.type, 'Read the standard terms'),
+      ...field('title', 'Title drivers see', title), ...questions.flatMap(([label, node], i) => field(`cond${i}`, label, node)),
+      box.act('Continue', () => {
+        need(title.value.trim() && questions.every(([, node]) => node.value.trim()), 'Answer each one, so drivers know what they are accepting');
+        description.value = questions.map(([label, node]) => `${label}: ${node.value.trim().replace(/\.$/, '')}.`).join(' ');
+        checkStep();
+      }, 'primary'), box.act('Back', moneyStep, 'link'));
+  }
+
   function wordsStep() {
+    if (asked().length) return termsStep();
     if (!title.value) title.value = nameOf(PLAN_NAMES, plan.type);
     box.show('Describe it', ...field('title', 'Title drivers see', title), ...field('desc', 'Terms in plain words: hours, fuel, repairs, days off', description),
       box.act('Continue', () => {
@@ -315,7 +340,7 @@ function review(a) {
     await send(`/v1/company/applications/${a.id}`, { approve, vehicleId: vehicle.value });
     box.close();
   };
-  box.show(a.driver.name, row('Applied for', a.terms.title), ...signUpRows(a.driver.signUp),
+  box.show(a.driver.name, row('Applied for', a.terms.title), row('Terms accepted', agreedText(a.agreed, a.terms.type)), ...signUpRows(a.driver.signUp),
     wanted ? row('Car they chose', `${wanted.plate} · ${wanted.model}`) : null,
     p(a.driver.verified ? 'Identity checked by Junction.' : 'Junction is still checking their identity. You can approve once that is done.', a.driver.verified ? 'muted' : 'warn'),
     a.screening ? p(`Junction screening: ${words(a.screening.verdict)}. ${a.screening.note}`, a.screening.verdict === 'recommended' ? 'muted' : 'warn') : null,
@@ -339,7 +364,7 @@ function showDriver(box, contractId) {
   if (!x) return box.close();
   const c = x.contract;
   box.show(x.name, row('Car', c.plate), row('Contract', words(c.status)), row('Now', x.onTrip ? 'On a trip' : x.online ? 'Online' : 'Offline'), row('Trips', String(x.trips)),
-    ...planTerms(c.terms),
+    ...planTerms(c.terms), row('Terms accepted', agreedText(c.agreed, c.terms.type)),
     row('Charged so far', naira(c.chargedKobo)), row(c.terms.type === 'salary' ? 'Salary paid' : 'Received', naira(c.paidKobo)), row('Owed to you', naira(c.arrearsKobo)),
     c.toOwnKobo !== null ? row('Left before the car is theirs', naira(c.toOwnKobo)) : null,
     c.payments.length ? h2('Payments') : null,

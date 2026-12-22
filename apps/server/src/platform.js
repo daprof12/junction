@@ -564,18 +564,36 @@ export class Platform {
 
   sos(order, role, location) {
     this.#log(order, 'sos');
-    return this.#incident(role, order.id, order.driverId, location);
+    return this.#incident(role, { rider: order.riderId, driver: order.driverId }[role] ?? null, order, order.driverId, location);
   }
 
-  // SOS raised outside a trip, or before one is assigned.
+  // SOS raised outside a trip screen. A trip still running is attached to it.
   alert(role, userId, location) {
-    return this.#incident(role, null, role === 'driver' ? userId : null, location);
+    const order = [...this.orders.values()].findLast((o) => ACTIVE.has(o.state) && (role === 'driver' ? o.driverId : o.riderId) === userId);
+    return order ? this.sos(order, role, location) : this.#incident(role, userId, null, role === 'driver' ? userId : null, location);
   }
 
-  #incident(role, orderId, driverId, location) {
+  #incident(role, userId, order, driverId, location) {
     const point = location && Number.isFinite(location.lat) && Number.isFinite(location.lng)
       ? { lat: location.lat, lng: location.lng } : null;
-    const incident = { id: randomUUID(), orderId, driverId, reason: '', raisedBy: role, location: point, status: 'OPEN', at: this.now() };
+    const now = this.now();
+    const orderId = order?.id ?? null;
+    const car = this.drivers.get(driverId);
+    // Pressing again adds to the alert already there, and puts it back in front of the desk.
+    const held = this.incidents.find((i) => i.status !== 'RESOLVED' && i.raisedBy === role && i.orderId === orderId && i.driverId === driverId && (i.userId ?? null) === userId);
+    if (held && (userId || orderId)) {
+      held.location = point ?? held.location;
+      if (now - (held.lastAt ?? held.at) > 30_000) {
+        Object.assign(held, { status: 'OPEN', lastAt: now, presses: (held.presses ?? 1) + 1 });
+        (held.history ??= []).push({ at: now, by: 'Junction', action: 'SOS pressed again', detail: '' });
+      }
+      return held;
+    }
+    const incident = {
+      id: randomUUID(), orderId, driverId, userId, reason: '', raisedBy: role, location: point, status: 'OPEN', at: now, lastAt: now, presses: 1, history: [], police: [],
+      // How things stood at that moment. The trip and the car move on afterwards.
+      moment: { state: order?.state ?? null, car: car?.location ? { lat: car.location.lat, lng: car.location.lng, at: car.lastSeen } : null },
+    };
     this.incidents.push(incident);
     return incident;
   }

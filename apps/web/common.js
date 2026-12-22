@@ -182,6 +182,7 @@ export function modal(title, onClose, { autofocus = true, className = '' } = {})
       }, className);
     },
     close: () => dialog.close(),
+    isOpen: () => dialog.isConnected,
   };
 }
 

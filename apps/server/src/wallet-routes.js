@@ -134,6 +134,10 @@ export async function walletRoutes({ req, path, body, wallet, paystack, platform
     wallet.createPin(who.role, who.id, body.pin);
     return { ok: true };
   }
+  if (route === 'POST /v1/wallet/pin/change') {
+    wallet.changePin(who.role, who.id, body.current, body.pin);
+    return { ok: true };
+  }
   // The bank says whose account it is. Nothing is saved until the person agrees.
   const resolve = async () => {
     const gateway = online();

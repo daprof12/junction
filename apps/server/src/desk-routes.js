@@ -5,14 +5,18 @@ import { OWNER } from './staff.js';
 const LIST = 40;
 
 // Everything waiting for this person, newest first. Each role is told only about its own work.
-function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, nameOf }) {
+function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, nameOf }) {
   const may = (area) => who.areas.includes(area);
   const joined = (role, id) => accounts.forSubject(role, id)?.createdAt ?? 0;
   const out = [];
   // page and record say where a click leads.
   const add = (page, record, icon, title, hint, at, urgent = false) => out.push({ page, record, icon, title, hint, at: at || 0, urgent });
   if (may('safety')) {
-    for (const i of fleet.incidentsFor()) if (i.status === 'OPEN') add('Dashboard', i.id, 'alert', `SOS from ${i.driverName ?? 'a passenger'}`, `Raised by the ${i.raisedBy}`, i.at, true);
+    for (const i of safety.list()) {
+      if (i.status !== 'OPEN') continue;
+      const name = i.raisedBy === 'driver' ? i.driverName : i.passengerName;
+      add('Safety', i.id, 'alert', `SOS from ${name ?? `a ${i.raisedBy}`}`, [i.from && `${i.from} → ${i.to}`, i.plate].filter(Boolean).join(' · ') || `Raised by the ${i.raisedBy}`, i.lastAt, true);
+    }
     for (const x of trips.disputeQueue()) add('Dashboard', x.id, 'flag', 'Trip report', x.reason.replaceAll('_', ' '), x.at);
     for (const t of fleet.tickets.values()) if (t.status === 'OPEN') add('Messages', t.id, 'inApp', t.subject, `Support request from a ${t.role}`, t.at);
   }
@@ -34,7 +38,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
   return out.sort((a, b) => b.urgent - a.urgent || b.at - a.at);
 }
 
-export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor }) {
+export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety }) {
   if (!/^\/v1\/admin\/(me|notifications)(\/|$)/.test(path)) return undefined;
   const who = session(req, 'admin');
   const route = `${req.method} ${path}`;
@@ -47,7 +51,7 @@ export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, 
     const nameOf = (role, id) => (role === 'driver' ? platform.drivers.get(id)?.name : role === 'company' ? fleet.companies.get(id)?.name : accounts.byId(id)?.name) || 'Unnamed';
     const seenAt = staff.profile(who.id).seenAt ?? 0;
     // An open SOS stays unread until someone acknowledges it.
-    const all = waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, nameOf }).map((x) => ({ ...x, unread: x.urgent || x.at > seenAt }));
+    const all = waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, nameOf }).map((x) => ({ ...x, unread: x.urgent || x.at > seenAt }));
     const pages = {};
     for (const x of all) pages[x.page] = (pages[x.page] ?? 0) + 1;
     return { unread: all.filter((x) => x.unread).length, total: all.length, pages, items: all.slice(0, LIST) };

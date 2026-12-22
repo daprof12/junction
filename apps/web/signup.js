@@ -3,6 +3,7 @@ import { $, api, backStep, button, card, el, h2, p, row } from '/common.js';
 import { CLASS_NAMES, carName, carPicture, colourPicker, makePicker, FUEL_NAMES } from '/car.js';
 import { registrationComplete } from '/complete.js';
 import { car3dPicture } from '/car3d.js';
+import { agreeTo, loadTerms, termsLink } from '/plans.js';
 import { carFile, checkbox, choices, field, needChecks, planTerms, WAYS, carShots } from '/widgets.js';
 
 const OFFERS = { company_car: ['commission', 'salary', 'other'], drive_to_own: ['drive_to_own'], rent_to_drive: ['rent_to_drive'] };
@@ -16,7 +17,7 @@ const need = (ok, message) => {
 
 // A file chooser that shows what was picked before anything is sent.
 export async function signUpForm(token) {
-  const [{ cars, fleets }, plans] = await Promise.all([api('/v1/onboarding/cars', { token }), api('/v1/plans', { token })]);
+  const [{ cars, fleets }, plans, terms] = await Promise.all([api('/v1/onboarding/cars', { token }), api('/v1/plans', { token }), loadTerms()]);
   const chosen = { way: null, type: null, car: null, plan: null };
   let step = 0;
 
@@ -29,7 +30,8 @@ export async function signUpForm(token) {
   const wayPanel = el('fieldset', { className: 'choices' }, el('legend', { textContent: 'How do you want to drive?' }),
     ...WAYS.map(([id, name, hint]) => el('label', { className: 'choice' },
       radio('way', id, false, () => Object.assign(chosen, { way: id, type: null, car: null, plan: null })),
-      el('span', {}, el('strong', { textContent: name }), el('span', { className: 'muted', textContent: hint })))));
+      el('span', {}, el('strong', { textContent: name }), el('span', { className: 'muted', textContent: hint }),
+        terms.types[id] ? termsLink(id, 'How it works') : null))));
 
   // ---- vehicle type, with a picture of each ----
   const typePanel = el('fieldset', { className: 'choices' });
@@ -50,7 +52,7 @@ export async function signUpForm(token) {
   // ---- a company's car: see it, then its owner's offer ----
   const carList = el('div');
   const detail = el('div');
-  const agree = checkbox('I have read and accept the terms of the offer I chose', false);
+  let agree = agreeTo('other', terms);
   const livery = (car) => carPicture(car.vehicleClass, car.color, car.brand);
   const stageOf = (car) => el('div', {}, el('div', { className: 'carstage' }, livery(car)),
     p(`In ${car.brand.name} colours. Body colour: ${car.color}.`, 'muted'));
@@ -59,6 +61,8 @@ export async function signUpForm(token) {
     if (!car) return detail.replaceChildren();
     const offers = offersFor(car);
     if (offers.length === 1) chosen.plan = offers[0].id;
+    // Everything on offer here is the same kind, or has no standard terms.
+    agree = agreeTo(offers[0].type, terms);
     detail.replaceChildren(
       el('h2', { textContent: title(car) }),
       stageOf(car),
@@ -67,7 +71,10 @@ export async function signUpForm(token) {
         : p(`${car.companyName} has not added photos or video of this car yet.`, 'muted'),
       el('h2', { textContent: `Offer from ${car.companyName}` }),
       ...offers.map((plan) => el('label', { className: 'choice' },
-        radio('plan', plan.id, chosen.plan === plan.id, () => (chosen.plan = plan.id)),
+        radio('plan', plan.id, chosen.plan === plan.id, () => {
+          chosen.plan = plan.id;
+          agree.box.checked = false; // a different offer needs its own yes
+        }),
         el('span', {}, el('strong', { textContent: plan.title }), el('span', { className: 'muted', textContent: plan.description }), ...planTerms(plan)))),
       agree.node);
   }
@@ -78,7 +85,6 @@ export async function signUpForm(token) {
         return el('label', { className: 'choice car' },
           radio('car', car.id, chosen.car === car.id, () => {
             Object.assign(chosen, { car: car.id, plan: null });
-            agree.box.checked = false;
             showCar();
           }),
           el('span', { className: 'thumb' }, photo ? carFile(token, car.id, photo) : livery(car)),
@@ -157,7 +163,7 @@ export async function signUpForm(token) {
       ...(own
         ? { plate: plate.value, make: make.value, model: model.value, color: colour.value, vehicleClass: chosen.type, partnerId: fleetPick.value, fuel: fuel.value, rangeKm: fuel.value === 'ev' ? Number(range.value) : 0, features: extras.values(), deliveries: parcels.box.checked }
         : chosen.way === 'find_car' ? { vehicleClass: chosen.type, yearsDriving: years.value, address: address.value, guarantorName: gName.value, guarantorPhone: gPhone.value }
-        : { vehicleId: chosen.car, planId: chosen.plan, acceptTerms: agree.box.checked, yearsDriving: years.value, address: address.value, guarantorName: gName.value, guarantorPhone: gPhone.value, staffNo: staffNo.value }),
+        : { vehicleId: chosen.car, planId: chosen.plan, ...agree.value(), yearsDriving: years.value, address: address.value, guarantorName: gName.value, guarantorPhone: gPhone.value, staffNo: staffNo.value }),
     };
     const res = await api('/v1/auth/register-driver', { method: 'POST', token, body });
     localStorage.setItem('driver', res.token);

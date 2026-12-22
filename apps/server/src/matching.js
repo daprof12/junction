@@ -1,6 +1,7 @@
 // Matching drivers who have no car with a company's car.
 import { AppError } from './domain.js';
 import { WAYS } from './signup.js';
+import { checkAccepted } from './work-terms.js';
 
 export function createMatching({ platform, fleet }) {
   // Which offers suit what the driver asked for. Someone who asked to be matched takes any.
@@ -40,11 +41,12 @@ export function createMatching({ platform, fleet }) {
       return { ok: true };
     },
 
-    answer(driverId, accept) {
+    answer(driverId, { accept, termsVersion }) {
       const d = platform.driver(driverId);
       const proposal = d.onboarding?.proposal;
       if (!proposal) throw new AppError(404, 'not_found', 'There is no offer waiting for you');
       if (typeof accept !== 'boolean') throw new AppError(400, 'missing_field', 'Accept or decline the offer');
+      if (accept) checkAccepted(fleet.plans.get(proposal.planId)?.type, { acceptTerms: true, termsVersion });
       if (accept) fleet.apply(driverId, proposal.planId, true, proposal.vehicleId);
       delete d.onboarding.proposal;
       return { ok: true };

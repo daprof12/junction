@@ -49,16 +49,19 @@ export class Trips {
 
   history(role, id) {
     return [...this.platform.orders.values()].filter((o) => this.#mine(role, id, o))
-      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 50).map((o) => this.#summary(role, o));
+      .sort((a, b) => b.createdAt - a.createdAt).slice(0, 200).map((o) => this.#summary(role, o));
   }
 
   detail(role, id, orderId) {
     const order = this.#order(role, id, orderId);
     const age = this.platform.now() - (order.completedAt ?? order.createdAt);
+    // Someone in danger may be sitting beside the other person: only whoever raised an SOS sees it.
+    const ownSos = this.platform.incidents.some((i) => i.orderId === order.id && i.raisedBy === role)
+      && !this.platform.incidents.some((i) => i.orderId === order.id && i.raisedBy !== role);
     const dispute = [...this.disputes.values()].find((d) => d.orderId === order.id && d.raisedBy === role) ?? null;
     return {
       ...this.#summary(role, order),
-      timeline: order.events.filter((e) => SHOWN_EVENTS.includes(e.type)).map((e) => ({ type: e.type, at: e.at })),
+      timeline: order.events.filter((e) => SHOWN_EVENTS.includes(e.type) && (e.type !== 'sos' || ownSos)).map((e) => ({ type: e.type, at: e.at })),
       split: role === 'driver' && order.split ? { ...order.split, companyShare: order.planCommissionKobo ?? 0 } : undefined,
       parcel: order.parcel ? { description: order.parcel.description } : null,
       canRate: order.state === 'COMPLETED' && !order.ratings?.[role] && age <= RATE_DAYS * DAY_MS,
@@ -129,26 +132,55 @@ export class Trips {
     });
   }
 
-  earnings(driverId) {
+  // What a driver made between two days, and where the rest of each fare went.
+  #totals(driverId) {
     const done = [...this.platform.orders.values()].filter((o) => o.driverId === driverId && o.state === 'COMPLETED' && o.completedAt);
     const awards = this.campaigns.awards.filter((a) => a.driverId === driverId);
-    const total = (from, to) => {
-      const trips = done.filter((o) => dayNumber(o.completedAt) >= from && dayNumber(o.completedAt) <= to);
+    return (from, to, pick = () => true) => {
+      const trips = done.filter((o) => dayNumber(o.completedAt) >= from && dayNumber(o.completedAt) <= to && pick(o));
       const sum = (f) => trips.reduce((n, o) => n + f(o), 0);
       const fees = (o) => o.split.platform + o.split.supplyPartner + o.split.demandPartner + o.split.levy;
       return {
-        trips: trips.length, faresKobo: sum((o) => o.fareKobo), feesKobo: sum(fees),
+        trips: trips.length, km: Math.round(sum((o) => o.km) * 10) / 10, days: new Set(trips.map((o) => dayNumber(o.completedAt))).size, faresKobo: sum((o) => o.fareKobo), feesKobo: sum(fees),
+        junctionKobo: sum((o) => o.split.platform), partnerKobo: sum((o) => o.split.supplyPartner + o.split.demandPartner), levyKobo: sum((o) => o.split.levy),
         companyKobo: sum((o) => o.planCommissionKobo ?? 0),
         netKobo: sum((o) => o.split.driverNet - (o.planCommissionKobo ?? 0)),
         cashKobo: sum((o) => (o.payment === 'cash' ? o.fareKobo : 0)),
         bonusKobo: awards.filter((a) => dayNumber(a.at) >= from && dayNumber(a.at) <= to).reduce((n, a) => n + a.amountKobo, 0),
       };
     };
+  }
+
+  // The headline numbers on the driver's home screen.
+  earnings(driverId) {
+    const total = this.#totals(driverId);
+    const today = dayNumber(this.platform.now());
+    return { today: total(today, today), week: total(today - ((today + 3) % 7), today) };
+  }
+
+  // One period for the earnings page, with the same stretch of time before it to compare against.
+  report(driverId, range) {
     const today = dayNumber(this.platform.now());
     const monday = today - ((today + 3) % 7);
+    const spans = {
+      week: [monday, today, 7], last_week: [monday - 7, monday - 1, 7], month: [today - 29, today, 30], quarter: [monday - 84, today, 91],
+    };
+    if (!Object.hasOwn(spans, range)) throw new AppError(400, 'bad_range', 'Choose a period from the list');
+    const [from, to, back] = spans[range];
+    const total = this.#totals(driverId);
+    const start = (dayNo) => dayNo * DAY_MS - LAGOS_MS; // midnight in Lagos
+    // A week shows all seven days, so the ones still to come are empty.
+    const step = range === 'quarter' ? 7 : 1;
+    const end = range === 'week' ? monday + 6 : to;
+    const points = [];
+    for (let at = from; at <= end; at += step) points.push({ at: start(at), until: start(Math.min(at + step - 1, to)), future: at > to, ...total(at, at + step - 1) });
+    const hourOf = (o) => Math.floor(((o.completedAt + LAGOS_MS) % DAY_MS) / 3_600_000);
     return {
-      today: total(today, today), week: total(monday, today), lastWeek: total(monday - 7, monday - 1), all: total(0, today),
-      days: Array.from({ length: 7 }, (_, i) => ({ date: (today - i) * DAY_MS, ...total(today - i, today - i) })),
+      range, from: start(from), to: start(to), points, step,
+      total: total(from, to), before: total(from - back, to - back),
+      dueKobo: this.fleet.dueBetween(driverId, start(from), Math.min(start(to + 1) - 1, this.platform.now())),
+      hours: Array.from({ length: 6 }, (_, i) => ({ from: i * 4, ...total(from, to, (o) => Math.floor(hourOf(o) / 4) === i) })),
+      weekdays: Array.from({ length: 7 }, (_, i) => ({ day: i, ...total(from, to, (o) => (dayNumber(o.completedAt) + 3) % 7 === i) })),
     };
   }
 }

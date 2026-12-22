@@ -1,7 +1,8 @@
 // The desk's first page: today at a glance, and everything waiting for a decision.
 import { api, board, el, h2, naira, p, render } from '/common.js';
-import { mapsLink, signUpRows, ticketCard } from '/widgets.js';
+import { signUpRows, ticketCard } from '/widgets.js';
 import { icon } from '/icons.js';
+import { openSos, sosRow } from '/ops-safety.js';
 import { ago, badge, day, facts, filePane, footbar, headline, input, matchForm, part, popup, section, tiles, toast, when, withReason, words } from '/ops-ui.js';
 
 const FILE_REASONS = ['The photo is not clear', 'The document has expired', 'This is the wrong document', 'The name does not match the account'];
@@ -57,21 +58,7 @@ export function createDashboard({ token: tokenNow, may, go, refresh }) {
     }),
   });
 
-  const alertRow = (i) => {
-    const path = `/v1/admin/incidents/${i.id}`;
-    return {
-      id: i.id, icon: 'alert', label: `SOS from ${i.driverName ?? 'a passenger'}`, hint: `raised by the ${i.raisedBy} · ${ago(i.at)}`, tone: 'risk', end: badge(words(i.status), i.status === 'OPEN' ? 'bad' : 'pending'),
-      onclick: () => popup(`SOS from ${i.driverName ?? 'a passenger'}`, (sheet) => [headline('Emergency', badge(words(i.status), i.status === 'OPEN' ? 'bad' : 'pending')),
-        facts(['Raised by', i.raisedBy], ['When', when(i.at)], i.reason ? ['Reason', i.reason] : null, i.driverName ? ['Driver', i.driverName] : null,
-          i.passenger ? ['Passenger', `${i.passenger.name || 'No name'} · ${i.passenger.phone}`] : null,
-          i.passenger?.emergencyPhone ? ['Emergency contact', `${i.passenger.emergencyName} · ${i.passenger.emergencyPhone}`] : null),
-        i.location ? mapsLink(i.location, 'Open location') : p('No location was shared.', 'warn'),
-        i.passenger ? el('a', { className: 'button', href: `tel:${i.passenger.phone}`, textContent: 'Call the passenger' }) : null,
-        i.passenger?.emergencyPhone ? el('a', { className: 'button', href: `tel:${i.passenger.emergencyPhone}`, textContent: 'Call the emergency contact' }) : null,
-        footbar(sheet.act('Resolve', () => decide(sheet, path, { status: 'RESOLVED' }, 'Alert resolved')),
-          i.status === 'OPEN' ? approve(sheet, 'Acknowledge', path, { status: 'ACKNOWLEDGED' }, 'Alert acknowledged') : null)]),
-    };
-  };
+  const alertRow = (x) => sosRow(x, () => openSos(tokenNow(), x.id, may, async () => { await load(); await refresh(); }));
 
   const disputeRow = (x) => {
     const path = `/v1/admin/disputes/${x.id}`;

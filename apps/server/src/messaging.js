@@ -161,7 +161,7 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
       }
       for (const i of platform.incidents) {
         const safety = people.staff().filter((s) => !s.role || staff.areasOf(s).includes('safety'));
-        if (i.status === 'OPEN') for (const s of safety) once(`sos:${i.id}:${s.id}`, 'staff', s.id, 'SOS alert', 'Open the operations desk now.');
+        if (i.status === 'OPEN') for (const s of safety) once(`sos:${i.id}:${i.presses ?? 1}:${s.id}`, 'staff', s.id, 'SOS alert', 'Open the operations desk now.');
       }
     },
   });

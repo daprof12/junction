@@ -54,10 +54,13 @@ export function openConversation({ title, load, send, mine, onClose }) {
 }
 
 // ---- the desk: the same "Send message" button wherever there is someone to write to ----
-export const sendMessageButton = (token, { kind, id, name }, className = 'compact') => button('Send message', () => openConversation({
+export const sendMessageButton = (token, { kind, id, name }, className = 'compact', onSent) => button('Send message', () => openConversation({
   title: name, mine: 'junction',
   load: () => api(`/v1/admin/messages/${kind}/${id}`, { token }),
-  send: (text) => api('/v1/admin/messages', { method: 'POST', token, body: { kind, id, text } }),
+  send: async (text) => {
+    await api('/v1/admin/messages', { method: 'POST', token, body: { kind, id, text } });
+    onSent?.();
+  },
 }), className);
 
 // ---- notifications on this device ----

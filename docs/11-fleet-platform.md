@@ -307,6 +307,24 @@ Cars can be listed while the owner waits for verification (up to 20, or 5 for a 
 
 **Dashboard:** Home (next steps and totals), Cars, Drivers (applications, contracts, offers, bonuses), Earnings, Wallet, Junction service, Support and Settings. Adding and editing cars, photos, offers, applications, payments, ending contracts and bonuses each open a step-by-step pop-up.
 
+## How each way of joining is handled (implemented)
+
+The desk sees every driver under **Driver sign-ups**, with the stage they are at and whose move it is.
+
+| Way of joining | Our team | The company |
+|---|---|---|
+| Own car | Checks the driver and the car's papers | – |
+| Needs a car | Checks the driver, then offers a company's car | Approves and hands over the car |
+| Company car (commission or salary) | Checks the driver | Approves, hands over the car, takes its share or pays the salary |
+| Rent to drive | Checks the driver | Approves, takes the deposit, hands over the car, records the rent |
+| Drive to own | Checks the driver | The same, until the full price is paid and the car becomes the driver's |
+
+For fleets we manage, our team does the company's part under **Managed fleet**. If a company leaves an application unanswered, the desk can close it with a reason, so the driver is free to take another car.
+
+**Terms.** The standard terms are at `/terms` and their text is in `apps/server/src/work-terms.js`. Change its version whenever the text changes: a driver must accept the version in force, and each agreement keeps the version and date accepted. The terms leave running costs, notice, and what money comes back to each company's offer, so the offer form asks for them. The text is a draft that a lawyer has to approve before launch.
+
+**Limits.** Overdue rent does not stop a driver from going online. Only the company can end an agreement.
+
 ## Connecting a company's own fleet software
 
 For fleet management software a company already uses. The owner creates the keys under **Settings → System connection**.

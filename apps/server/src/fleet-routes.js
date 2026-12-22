@@ -1,8 +1,9 @@
 // Routes for companies, admin, work plans, support, safety, live cars and the assistant.
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
+import { checkAccepted, workTerms } from './work-terms.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -21,11 +22,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       const queue = may('verify') ? fleet.reviewQueue() : { companies: [], drivers: [] };
       return {
         ...queue,
-        // Who to call for a passenger. Only the desk's safety role is sent this.
-        incidents: may('safety') ? fleet.incidentsFor().map((i) => {
-          const rider = accounts.byId(platform.orders.get(i.orderId)?.riderId);
-          return rider ? { ...i, passenger: { name: rider.name, phone: rider.phone, emergencyName: rider.emergencyName, emergencyPhone: rider.emergencyPhone } } : i;
-        }) : [],
+        incidents: may('safety') ? safety.list() : [],
         tickets: may('safety') ? [...fleet.tickets.values()] : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };
@@ -88,16 +85,21 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       fleet.review(body.kind, body.id, body.approve === true, body.reason);
       return { ok: true };
     }
-    if ((m = match('POST', /^\/v1\/admin\/incidents\/([\w-]+)$/))) {
-      const incident = fleet.updateIncident(m[1], body.status);
-      fleet.audit.push({ action: String(body.status).toLowerCase(), kind: 'alert', id: m[1], reason: '', at: platform.now() });
-      return incident;
-    }
+    if (route === 'GET /v1/admin/incidents') return safety.list();
+    if ((m = match('GET', /^\/v1\/admin\/incidents\/([\w-]+)$/))) return safety.open(m[1], who);
+    if ((m = match('POST', /^\/v1\/admin\/incidents\/([\w-]+)$/))) return safety.setStatus(m[1], body, who);
+    if ((m = match('POST', /^\/v1\/admin\/incidents\/([\w-]+)\/log$/))) return safety.log(m[1], body, who);
+    if ((m = match('POST', /^\/v1\/admin\/incidents\/([\w-]+)\/police$/))) return safety.police(m[1], body, who);
     if (route === 'GET /v1/admin/live') {
       // Everyone sees the numbers; names, phones and positions only for safety and fleet work.
       const live = ops.live();
       return may('safety') || may('fleet') ? live : { counts: live.counts, trips: [], drivers: [] };
     }
+    if (route === 'GET /v1/admin/signups') {
+      if (!may('verify') && !may('fleet_view')) throw new AppError(403, 'forbidden', 'Your role does not cover this');
+      return signUps.list();
+    }
+    if ((m = match('POST', /^\/v1\/admin\/signups\/([\w-]+)\/withdraw$/))) return signUps.withdraw(m[1], body, who.name);
     if (route === 'GET /v1/admin/matching') return matching.list();
     if ((m = match('POST', /^\/v1\/admin\/matching\/([\w-]+)$/))) return matching.propose(m[1], body);
     if (route === 'GET /v1/admin/messages') return messaging.threads();
@@ -134,6 +136,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1]);
   }
 
+  if (route === 'GET /v1/work-terms') return workTerms();
+
   // The cars on offer and the connected fleets, for the sign-up form.
   if (route === 'GET /v1/onboarding/cars') {
     session(req, 'driver', 'signup');
@@ -148,7 +152,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
   }
   if ((m = match('POST', /^\/v1\/plans\/([\w-]+)\/apply$/))) {
     const { id } = session(req, 'driver');
-    return fleet.apply(id, m[1], body.acceptTerms);
+    checkAccepted(fleet.plans.get(m[1])?.type, body);
+    return fleet.apply(id, m[1], true);
   }
   if (route === 'GET /v1/drivers/me/work') {
     const { id } = session(req, 'driver');
@@ -168,7 +173,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
 
   if (route === 'POST /v1/sos') {
     const who = session(req, 'rider', 'driver');
-    return platform.alert(who.role, who.id, body.location);
+    platform.alert(who.role, who.id, body.location);
+    return { ok: true };
   }
   if (route === 'GET /v1/tickets') return fleet.myTickets(session(req, 'rider', 'driver').id);
   if (route === 'POST /v1/tickets') {

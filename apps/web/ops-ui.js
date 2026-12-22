@@ -118,18 +118,20 @@ export function withReason(sheet, text, { note, label = 'Reason', reasons = [], 
 }
 
 // Tabs inside a pop-up. A tab with nothing the viewer may see is left out.
-export function tabbed(tabs) {
+export function tabbed(tabs, start = '', onTab = () => {}) {
   const body = el('div');
   const shown = tabs.map(([name, nodes]) => [name, labelled(nodes)]).filter(([, nodes]) => nodes.length);
+  const first = Math.max(0, shown.findIndex(([name]) => name === start));
   const bar = el('nav', { className: 'tabs' }, ...shown.map(([name, nodes], i) => {
     const b = el('button', { type: 'button', textContent: name, onclick: () => {
       for (const other of bar.children) other.setAttribute('aria-pressed', String(other === b));
       body.replaceChildren(...nodes);
+      onTab(name);
     } });
-    b.setAttribute('aria-pressed', String(!i));
+    b.setAttribute('aria-pressed', String(i === first));
     return b;
   }));
-  if (shown.length) body.replaceChildren(...shown[0][1]);
+  if (shown.length) body.replaceChildren(...shown[first][1]);
   return el('div', {}, bar, body);
 }
 

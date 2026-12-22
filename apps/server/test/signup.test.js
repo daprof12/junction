@@ -4,10 +4,11 @@ import { Platform } from '../src/platform.js';
 import { Fleet } from '../src/fleet.js';
 import { Documents } from '../src/documents.js';
 import { createApp } from '../src/server.js';
+import { termsVersion } from '../src/work-terms.js';
 import { seedCompany, seedRentPlan } from '../src/demo.js';
 
 const JPG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0, 0, 0, 0]);
-const about = { yearsDriving: '4', address: '12 Aminu Kano Crescent', guarantorName: 'Grace Bello', guarantorPhone: '0803 555 0101', acceptTerms: true };
+const about = { yearsDriving: '4', address: '12 Aminu Kano Crescent', guarantorName: 'Grace Bello', guarantorPhone: '0803 555 0101', acceptTerms: true, termsVersion: termsVersion('rent_to_drive') };
 
 async function withServer(run) {
   const platform = new Platform();

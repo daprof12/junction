@@ -3,7 +3,7 @@
 import { AppError } from './domain.js';
 import { checkSignUp } from './signup.js';
 
-export async function accountRoutes({ req, path, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin }) {
+export async function accountRoutes({ req, path, query, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -53,7 +53,7 @@ export async function accountRoutes({ req, path, body, platform, fleet, accounts
   if (route === 'GET /v1/me/trips') return trips.history(who.role, who.id);
   if (route === 'GET /v1/me/earnings') {
     if (who.role !== 'driver') throw new AppError(403, 'forbidden', 'Wrong account type');
-    return trips.earnings(who.id);
+    return trips.report(who.id, query.get('range') ?? 'week');
   }
   if ((m = match('GET', /^\/v1\/me\/trips\/([\w-]+)$/))) return trips.detail(who.role, who.id, m[1]);
   if ((m = match('POST', /^\/v1\/me\/trips\/([\w-]+)\/rate$/))) return trips.rate(who.role, who.id, m[1], body);

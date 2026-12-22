@@ -43,6 +43,8 @@ export function areaFor(method, path) {
   if (/^(me(\/(profile|key))?|notifications(\/read)?|overview|live)$/.test(rest)) return null;
   if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
   if (/^(incidents|disputes|trips)(\/|$)/.test(rest)) return 'safety';
+  // Reading the list is open to two kinds of work, so the route itself checks which.
+  if (/^signups(\/|$)/.test(rest)) return write ? 'fleet' : null;
   if (/^messages(\/|$)/.test(rest)) return 'messages';
   if (rest.startsWith('users')) return write ? 'suspend' : 'users';
   if (rest.startsWith('staff') || rest.startsWith('roles')) return 'staff';

@@ -10,7 +10,7 @@ export function staffMay(staffRole, path) {
   return staffRole === 'manager';
 }
 
-export async function profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places, messaging }) {
+export async function profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places, messaging, safety }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -47,6 +47,8 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
     if (who.role === 'driver' && fleet.activeContract(who.id)) {
       throw new AppError(409, 'has_contract', 'End your work contract with the company first');
     }
+    // Said without a reason: an SOS may name this person without their knowing.
+    if (safety?.holds(who.role, who.id)) throw new AppError(409, 'on_hold', 'Your account cannot be deleted right now. Contact support.');
     platform.erasePerson(who.role, who.id);
     documents.removeAll(who.role, who.id);
     if (who.role === 'rider') documents.removeMedia(who.id);

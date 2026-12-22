@@ -32,6 +32,8 @@ import { PartnerHub, sign } from './partners.js';
 import { Integrations } from './integrations.js';
 import { createMatching } from './matching.js';
 import { createMessaging } from './messaging.js';
+import { createSafety } from './safety.js';
+import { createSignUps } from './signups.js';
 import { inboxRoutes } from './inbox-routes.js';
 import { deskRoutes } from './desk-routes.js';
 import { createVendorDesk } from './vendors.js';
@@ -45,7 +47,10 @@ import { PLACES, demoPartners, runBots, seedBots, seedCompany, seedRentPlan, DEM
 const WEB = new URL('../../web/', import.meta.url);
 const STATIC = {
   '/signup.js': ['signup.js', 'text/javascript'],
-  '/ops-ui.js': ['ops-ui.js', 'text/javascript'],
+  '/terms': ['terms.html', 'text/html'], '/terms.js': ['terms.js', 'text/javascript'],
+  '/charts.js': ['charts.js', 'text/javascript'], '/plans.js': ['plans.js', 'text/javascript'],
+  '/trips.js': ['trips.js', 'text/javascript'], '/earnings.js': ['earnings.js', 'text/javascript'], '/ops-signups.js': ['ops-signups.js', 'text/javascript'],
+  '/ops-ui.js': ['ops-ui.js', 'text/javascript'], '/ops-safety.js': ['ops-safety.js', 'text/javascript'],
   '/connect.js': ['connect.js', 'text/javascript'],
   '/car3d.js': ['car3d.js', 'text/javascript'],
   '/ops-team.js': ['ops-team.js', 'text/javascript'],
@@ -133,7 +138,9 @@ export function createApp({
 }) {
   staff.phoneOf = (role, id) => (role === 'rider' ? accounts.byId(id) : accounts.forSubject(role, id))?.phone ?? fleet.companies.get(id)?.phone ?? null;
   const matching = createMatching({ platform, fleet });
+  const safety = createSafety({ platform, fleet, accounts, documents, phoneOf: staff.phoneOf });
   messaging ??= createMessaging({ platform, fleet, accounts, staff, managed });
+  const signUps = createSignUps({ platform, fleet, documents, requireDocuments, accounts, managed, matching, messaging });
   const vendorDesk = createVendorDesk(managed, fleet, platform);
   const users = createUsers({ platform, accounts, staff, documents, fleet, trips, wallet });
   const unblocked = platform.blocker;
@@ -253,9 +260,12 @@ export function createApp({
     if (state.shared.request) state.shared.request.net = platform.preview(platform.order(state.shared.request.orderId), platform.driver(driverId)).driverNet - fleet.commissionFor(driverId, state.shared.request.fareKobo);
     if (state.offer) state.offer.planCommissionKobo = fleet.commissionFor(driverId, state.offer.fareKobo);
     state.unrated = trips.pendingRating(driverId);
+    state.money = trips.earnings(driverId);
+    const contract = fleet.activeContract(driverId);
+    state.plan = contract && fleet.statement(contract);
     state.signUp = signUpSteps(platform.driver(driverId), fleet, documents, requireDocuments);
     const d = platform.driver(driverId);
-    Object.assign(state.driver, { fuel: d.fuel ?? (d.ev ? 'ev' : 'fuel'), make: d.make, model: d.model, color: d.color, features: d.features, deliveries: d.deliveries, companyVehicle: !!fleet.activeContract(driverId) });
+    Object.assign(state.driver, { fuel: d.fuel ?? (d.ev ? 'ev' : 'fuel'), make: d.make, model: d.model, color: d.color, features: d.features, deliveries: d.deliveries, companyVehicle: !!contract, rating: d.rating, offered: d.offered, accepted: d.accepted });
     return state;
   }
 
@@ -403,12 +413,12 @@ export function createApp({
     const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
     let mark = fleet.audit.length;
-    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor }));
+    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety }));
     if (desk !== undefined) return desk;
     const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, session, tokenFor }));
     if (team !== undefined) return team;
 
-    const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES, messaging });
+    const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES, messaging, safety });
     if (person !== undefined) {
       logStaff(req, path);
       return person;
@@ -420,16 +430,16 @@ export function createApp({
     const inbox = await inboxRoutes({ req, path, body, messaging, managed, hub, session });
     if (inbox !== undefined) return inbox;
 
-    if (path === '/v1/me/proposal' && req.method === 'POST') return matching.answer(session(req, 'driver').id, body.accept);
+    if (path === '/v1/me/proposal' && req.method === 'POST') return matching.answer(session(req, 'driver').id, body);
 
     const outside = await partnerRoutes({ req, path, query, body, raw, platform, hub, session, tokenFor, verifySignature, trips });
     if (outside !== undefined) return outside;
 
-    const own = await accountRoutes({ req, path, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin });
+    const own = await accountRoutes({ req, path, query, body, platform, fleet, accounts, trips, session, tokenFor, createDriver, demoLogin });
     if (own !== undefined) return own;
 
     mark = fleet.audit.length;
-    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging }));
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
@@ -469,7 +479,10 @@ export function createApp({
       if (!mine) throw new AppError(403, 'not_yours', 'Not your ride');
       if (req.method === 'GET' && !action) return rideView(order, who.role);
       if (req.method === 'POST') {
-        if (action === 'sos') return platform.sos(order, who.role, body.location);
+        if (action === 'sos') {
+          platform.sos(order, who.role, body.location);
+          return { ok: true };
+        }
         if (action === 'price' && who.role === 'rider') return platform.view(platform.raisePrice(who.id, orderId, body.offerKobo), 'rider');
         if (action === 'cancel') {
           const result = who.role === 'rider' ? platform.riderCancel(who.id, orderId) : platform.driverCancel(who.id, orderId);
@@ -518,6 +531,12 @@ export function createApp({
         const photo = documents.avatar(who.role, who.id);
         res.writeHead(photo ? 200 : 204, { ...HEADERS, ...(photo && { 'content-type': photo.mime }), 'cache-control': 'private, no-store' });
         return res.end(photo?.bytes);
+      }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/admin\/incidents\/([\w-]+)\/photo\/(driver|passenger)$/))) {
+        session(req, 'admin');
+        const file = safety.photo(m[1], m[2]);
+        res.writeHead(200, { ...HEADERS, 'content-type': file.mime, 'content-disposition': 'attachment' });
+        return res.end(file.bytes);
       }
       if (req.method === 'GET' && (m = path.match(/^\/v1\/documents\/([\w-]+)$/))) {
         const who = session(req, 'rider', 'driver', 'company', 'admin');

@@ -2,6 +2,7 @@
 // driver, to own it, or to rent it. The last three apply to a company's work plan at sign-up.
 import { normalisePhone } from './accounts.js';
 import { AppError, CLASSES } from './domain.js';
+import { checkAccepted } from './work-terms.js';
 
 export const WAYS = {
   own: null,
@@ -42,7 +43,7 @@ export function checkSignUp(fleet, body, phone) {
   if (!plan || !WAYS[kind].includes(plan.type)) throw new AppError(400, 'bad_plan', 'Choose a company offer from the list');
   const car = fleet.freeCars().find((x) => x.id === body.vehicleId && x.companyId === plan.companyId);
   if (!car) throw new AppError(400, 'bad_vehicle', 'Choose a car from that company');
-  if (body.acceptTerms !== true) throw new AppError(400, 'terms', 'Accept the terms to apply');
+  checkAccepted(plan.type, body);
   return {
     planId: plan.id,
     car,

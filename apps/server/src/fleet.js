@@ -2,6 +2,7 @@
 // commission, salary), contracts, payment records, support desk and safety desk.
 // This records money; it never moves it. In memory, like platform.js.
 import { randomUUID } from 'node:crypto';
+import { termsVersion } from './work-terms.js';
 import { AppError, CLASSES, cleanList, fuelOf } from './domain.js';
 
 export const CAR_SIDES = ['front', 'back', 'left', 'right'];
@@ -297,7 +298,7 @@ export class Fleet {
     const wanted = vehicleId ? this.freeCars().find((v) => v.id === vehicleId && v.companyId === plan.companyId) : null;
     if (vehicleId && !wanted) throw new AppError(409, 'vehicle_unavailable', 'That car is no longer available');
     // Terms are frozen at the moment the driver accepts them.
-    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, status: 'APPLIED', at: this.now(), ...(wanted && { vehicleId }) };
+    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, agreed: { version: termsVersion(plan.type), at: this.now() }, status: 'APPLIED', at: this.now(), ...(wanted && { vehicleId }) };
     this.applications.set(application.id, application);
     return application;
   }
@@ -320,7 +321,7 @@ export class Fleet {
       throw new AppError(409, 'vehicle_unavailable', 'Choose one of your available vehicles');
     }
     const contract = {
-      id: randomUUID(), companyId, driverId: driver.id, vehicleId, terms: application.terms,
+      id: randomUUID(), companyId, driverId: driver.id, vehicleId, terms: application.terms, agreed: application.agreed,
       status: 'ACTIVE', startedAt: this.now(), endedAt: null, paidKobo: application.terms.depositKobo,
       commissionKobo: 0, payments: [],
     };
@@ -350,13 +351,30 @@ export class Fleet {
     if (t.type === 'drive_to_own') chargedKobo = Math.min(t.totalKobo, t.depositKobo + periods * t.periodKobo);
     const salary = t.type === 'salary';
     return {
-      contractId: contract.id, status: contract.status, terms: t, startedAt: contract.startedAt,
+      contractId: contract.id, status: contract.status, terms: t, agreed: contract.agreed ?? null, startedAt: contract.startedAt, endedAt: contract.endedAt,
+      // When the next rent or instalment falls due.
+      nextDueAt: contract.status === 'ACTIVE' && t.period && !(t.type === 'drive_to_own' && chargedKobo >= t.totalKobo) ? contract.startedAt + periods * PERIOD_MS[t.period] : null,
       plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name,
       chargedKobo, paidKobo: contract.paidKobo,
       arrearsKobo: salary ? 0 : Math.max(0, chargedKobo - contract.paidKobo),
       toOwnKobo: t.type === 'drive_to_own' ? Math.max(0, t.totalKobo - contract.paidKobo) : null,
       payments: contract.payments.slice(-20),
     };
+  }
+
+  // Rent and instalments that fell due between two moments, for the driver's own sums.
+  dueBetween(driverId, from, to) {
+    let kobo = 0;
+    for (const c of this.contracts.values()) {
+      const t = c.terms;
+      if (c.driverId !== driverId || !['rent_to_drive', 'drive_to_own'].includes(t.type)) continue;
+      const last = Math.min(to, c.endedAt ?? Infinity);
+      // How many payments had fallen due by a moment; the first is due at the start.
+      const by = (at) => (at < c.startedAt ? 0 : Math.floor((at - c.startedAt) / PERIOD_MS[t.period]) + 1);
+      const charged = (n) => (t.type === 'drive_to_own' ? Math.min(t.totalKobo - t.depositKobo, n * t.periodKobo) : n * t.periodKobo);
+      if (last >= from) kobo += charged(by(last)) - charged(by(from - 1));
+    }
+    return kobo;
   }
 
   // The company records money it has received (or, for salary, paid). `ref` stops double entry.
@@ -477,18 +495,10 @@ export class Fleet {
   }
 
   // ---- safety desk ----
-  incidentsFor(companyId = null) {
+  // A company learns that its driver was in an SOS, not what the desk knows or did.
+  incidentsFor(companyId) {
     return this.platform.incidents
-      .map((i) => ({ ...i, driverName: i.driverId ? this.platform.drivers.get(i.driverId)?.name : undefined }))
-      .filter((i) => companyId === null || this.platform.drivers.get(i.driverId)?.partnerId === companyId);
-  }
-
-  updateIncident(id, status) {
-    const incident = this.platform.incidents.find((i) => i.id === id);
-    if (!incident) throw new AppError(404, 'not_found', 'Incident not found');
-    if (!['ACKNOWLEDGED', 'RESOLVED'].includes(status)) throw new AppError(400, 'bad_status', 'Unknown status');
-    incident.status = status;
-    this.audit.push({ action: status.toLowerCase(), kind: 'incident', id, at: this.now() });
-    return incident;
+      .filter((i) => this.platform.drivers.get(i.driverId)?.partnerId === companyId)
+      .map(({ id, at, status, raisedBy, driverId }) => ({ id, at, status, raisedBy, driverName: this.platform.drivers.get(driverId).name }));
   }
 }

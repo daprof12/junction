@@ -1,6 +1,6 @@
 // Shared panels: navigation link, SOS, support desk, help assistant.
 // They live outside #view so screen refreshes do not wipe what someone is typing.
-import { $, api, button, card, el, h2, naira, p, row, menu, screenRow } from '/common.js';
+import { $, api, button, card, el, h2, naira, p, row, menu, modal, screenRow } from '/common.js';
 import { SIDE_NAMES } from '/car.js';
 
 export const field = (id, label, input) => [el('label', { htmlFor: id, textContent: label }), Object.assign(input, { id })];
@@ -18,10 +18,22 @@ const position = () => new Promise((done) => {
   );
 });
 
+// The alert goes first. The phone may stop to ask about location, so that follows when it is known.
 export async function raiseSos(token, orderId) {
-  const location = await position();
-  await api(orderId ? `/v1/orders/${orderId}/sos` : '/v1/sos', { method: 'POST', token, body: { location } });
-  $('error').textContent = 'Alert sent to the safety desk. In danger now? Call 112.';
+  const send = (location) => api(orderId ? `/v1/orders/${orderId}/sos` : '/v1/sos', { method: 'POST', token, body: { location } });
+  const sheet = modal('Getting help', null, { autofocus: false });
+  const note = el('p', { role: 'status', textContent: 'Sending your alert…' });
+  sheet.show('Getting help', note, el('a', { className: 'button sos', href: 'tel:112', textContent: 'Call 112' }), button('Close', sheet.close));
+  try {
+    await send(null);
+  } catch {
+    note.className = 'warn';
+    note.textContent = 'Your alert was NOT sent. Call 112 now, or close this and press SOS again.';
+    return;
+  }
+  note.textContent = 'Our safety team has your alert and your trip details. In danger now? Call 112.';
+  const spot = await position();
+  if (spot) await send(spot).catch(() => {});
 }
 
 // The package photo or video. Fetched once per order, then reused as the screen redraws.
@@ -127,11 +139,14 @@ export function signUpRows(s) {
 export function planTerms(t) {
   const per = t.period ? ` per ${t.period}` : '';
   return [
-    row('Type', t.type.replaceAll('_', ' ')),
+    row('Type', t.type.replaceAll('_', ' ').replace(/^./, (c) => c.toUpperCase())),
     t.totalKobo ? row('Total price', naira(t.totalKobo)) : null,
     t.depositKobo ? row('Deposit', naira(t.depositKobo)) : null,
     t.periodKobo ? row(t.type === 'salary' ? 'Salary' : 'Payment', naira(t.periodKobo) + per) : null,
     t.commissionBps ? row('Company share of each fare', `${t.commissionBps / 100}%`) : null,
+    // The first rent or instalment falls due on the day the car is handed over.
+    ['rent_to_drive', 'drive_to_own'].includes(t.type) ? row('To pay when collecting the car', naira((t.depositKobo || 0) + t.periodKobo)) : null,
+    t.type === 'drive_to_own' ? row('Time until it is yours', `about ${Math.ceil((t.totalKobo - (t.depositKobo || 0)) / t.periodKobo)} ${t.period}s`) : null,
   ].filter(Boolean);
 }
 

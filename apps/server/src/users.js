@@ -114,7 +114,8 @@ export function createUsers({ platform, accounts, staff, documents, fleet, trips
     if (may('safety')) {
       out.tickets = [...fleet.tickets.values()].filter((t) => (kind === 'company' ? t.companyId : t.userId) === id);
       out.disputes = [...trips.disputes.values()].filter((d) => orders.some((o) => o.id === d.orderId));
-      out.alerts = platform.incidents.filter((i) => (kind === 'driver' ? i.driverId === id : orders.some((o) => o.id === i.orderId)));
+      out.alerts = platform.incidents.filter((i) => (kind === 'driver' ? i.driverId === id : orders.some((o) => o.id === i.orderId) || i.userId === id))
+        .map(({ id: sos, at, status }) => ({ id: sos, at, status }));
     }
     if (may('audit')) out.activity = events((a) => a.id === id);
     return out;

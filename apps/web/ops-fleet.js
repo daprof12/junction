@@ -66,7 +66,7 @@ export async function fleetScreen(token, saved) {
   const plan = (sheet, a) => {
     const type = select('Plan type', [['drive_to_own', 'Drive to own'], ['rent_to_drive', 'Rent to drive'], ['commission', 'Commission']]);
     const title = input('Plan title', { maxLength: 80, placeholder: '' });
-    const terms = input('Terms in plain words', { placeholder: '' });
+    const terms = input('Terms in plain words', { placeholder: 'Who pays fuel, repairs and insurance; notice to end; what money comes back' });
     const boxes = { total: numberInput('Total price (₦)'), deposit: numberInput('Deposit (₦)'), each: numberInput('Amount each week (₦)'), share: numberInput('Share of each fare (%)') };
     const uses = { drive_to_own: ['total', 'deposit', 'each'], rent_to_drive: ['deposit', 'each'], commission: ['deposit', 'share'] };
     const groups = Object.fromEntries(Object.entries(boxes).map(([key, box]) => [key, part('', box)]));
