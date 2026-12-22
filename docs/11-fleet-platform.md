@@ -238,38 +238,77 @@ Under full management the owner cannot change plans, applications, managed cars 
 |---|---|---|
 | Car owner | /company, Junction service | Ask for the service, accept or turn down the terms, hand over cars and papers, read the statement and each cost, ask to end the agreement |
 | Fleet team | /admin, Managed fleet | Send terms, hand over, assign partners, recruit, record driver payments, request cover, file claims, send cars to the workshop, approve prices, confirm work, pay bills and owners |
-| Insurer | /service | Issue or decline cover, assess claims, approve or reject, mark settled |
-| Workshop | /service | Quote or decline, start, finish with odometer reading |
-| Driver | /driver, "My car" | Send odometer readings, report faults and accidents |
+| Insurer | /service | Price and issue cover, look at claims, ask questions, make an offer or turn it down, record the payment |
+| Workshop | /service | Price each line or decline, start, ask for extra work, finish with odometer reading, photos and guarantee |
+| Driver | /driver, "My car" | Report accidents and faults, send odometer readings, take the car in, see cover, visits and service dates |
 
 ### Workflows
 
 ```mermaid
 flowchart LR
-  subgraph Car
-    H[Handover checks] --> A[Assign insurer and workshop] --> C[Ask for cover] --> P[Insurer issues policy] --> D[Driver approved and given the car]
+  subgraph Cover
+    R1[We ask for cover] --> P1[Insurer gives a price] --> A1[We accept] --> M1[We pay the premium] --> I1[Policy issued. Cover starts]
   end
   subgraph Claim
-    I[Incident] --> F[We file claim] --> S[Insurer assesses] --> O[Approved or rejected] --> T[Settled]
+    D2[Driver reports the accident] --> F2[We file the claim] --> S2[Insurer looks at it] <--> Q2[Insurer asks, we answer]
+    S2 --> O2[Offer] --> C2[We accept] --> T2[Insurer pays]
+    T2 --> W2[Beyond repair: car written off]
   end
   subgraph Workshop
-    R[We request work] --> Q[Workshop quotes] --> V[We approve] --> W[In workshop] --> N[Done] --> K[We confirm]
+    B3[Service nearly due, or a repair] --> Q3[Workshop prices each line] --> V3[We approve] --> G3[Car in the workshop] --> E3[Extra work: asked for first] --> N3[Finished] --> K3[We check it. Car goes back]
   end
-  D --> I
-  D --> R
-  O --> R
+  I1 --> D2
+  C2 --> B3
 ```
 
-Rules enforced:
-- A driver cannot go online in a managed car without cover in force, or while it is in the workshop.
+**Insurance**
+- No premium, no cover: a policy can be issued only after the premium is recorded as paid (NIIRA 2025, s.60).
+- A renewal is asked for 30 days early on the same terms. A person still accepts the price.
+- An accident report asks first whether everyone is safe, then for place, time, other side, police report and photos. The claim is made from it, so nothing is typed twice.
+- The insurer has 60 days to settle an admitted claim (NIIRA 2025, s.210). The desk sees the date, and is told when it has passed.
+- A claim that was turned down can be sent back once. After that the way on is a complaint to NAICOM.
+- Third party cover never pays for our own car.
+- The excess is paid by the owner or Junction, as agreed. A person can put it on the driver, with a reason. The driver is never charged twice for one accident.
+- Beyond repair: once the insurer has paid, a person enters what goes to the driver and why. The contract ends, the car is closed and its cover stops.
+
+**Maintenance**
+
+| Work | Every |
+|---|---|
+| Engine oil and filter (not for electric cars) | 5,000 km or 180 days |
+| Brakes; tyres and alignment; full safety check | 10,000 km or 180 days |
+| Air and cabin filters; battery and electrics; coolant and other fluids | 20,000 km or 365 days |
+
+- These are starting values and can be changed for each car.
+- A service is booked by itself when something is nearly due. The price is still approved by a person, unless it is within the service price limit, which starts at ₦0.
+- Extra work needs a yes before it starts. Finished work is checked before the car goes back on the road.
+- A repair under guarantee goes back to the same workshop at no charge.
+
+**The driver's rent** stops for as long as a managed car cannot be used: no cover, unsafe, or in the workshop.
+
+**What the driver is told.** Each line is a message in the app and, if the driver has turned notifications on, an alert on the phone. A tap opens My car or My car plan.
+
+| When | Message |
+|---|---|
+| Cover starts, or there is none in force | Policy number and end date, or do not drive |
+| Report answered, claim sent, inspection day, offer accepted, claim turned down | What happens next |
+| Work approved | Which workshop, its address and the day |
+| The day before | Reminder |
+| Half a day after a missed visit | Agree another day. The desk sees it too |
+| Work started, work checked | We have it; ready to collect, with the guarantee |
+| Odometer reading is old | Send today's reading |
+| A charge | Amount, reason and how to ask us to look |
+| Written off | The driver's share and the reason |
+
+Other rules:
+- A driver cannot go online in a managed car without cover in force, while it is unsafe, or while it is in the workshop.
 - Drivers of managed cars are not asked to upload that car's papers or insurance.
-- Service is due every 5,000 km or 180 days. Renewal is flagged 30 days before cover ends.
 - Insurers and workshops see only their assigned cars, jobs and bills, and the driver's first name and phone while a job is open.
 
 ### What we owe
 | To | When the amount is created | Due |
 |---|---|---|
-| Insurer | Premium, when it issues the policy | 14 days |
+| Insurer | Premium, when we accept the price | 14 days, and before cover starts |
 | Workshop | Quoted price, when we confirm the work. With an approved claim, only the part the insurer does not cover (we assume the insurer pays the workshop directly) | 14 days |
 | Car owner | Collections, less our fee, less their costs, less what we paid, plus what they paid us | Recorded by operations; below zero means the owner owes us |
 
@@ -278,7 +317,7 @@ Operations also records what an owner pays us (placement fees, or costs above co
 These are records. No money is moved.
 
 ### Not built
-Photos at handover, scheduled statements and invoices as files, VAT and withholding tax, pro-rata premium refunds, telematics for odometer and location, more than one user per insurer or workshop.
+The owner's approval of large repairs, text messages (SMS), notifications on iPhones, scheduled statements and invoices as files, VAT and withholding tax, pro-rata premium refunds, telematics for odometer and location, more than one user per insurer or workshop.
 
 ### Needs a lawyer and a broker before real use
 - A written management agreement for each owner: liability for accidents, damage, theft and fines, and how to end it.
@@ -336,6 +375,18 @@ For fleets we manage, our team does the company's part under **Managed fleet**. 
 **Terms.** The standard terms are at `/terms` and their text is in `apps/server/src/work-terms.js`. Change its version whenever the text changes: a driver must accept the version in force, and each agreement keeps the version and date accepted. The terms leave running costs, notice, and what money comes back to each company's offer, so the offer form asks for them. The text is a draft that a lawyer has to approve before launch.
 
 **Limits.** Overdue rent does not stop a driver from going online. A driver can ask to stop, but only the company, or our team for a managed car, ends the contract.
+
+## When a driver has paid for the car (implemented)
+
+For every drive-to-own car, whoever runs it.
+
+1. The last payment is recorded. The car is the driver's: no more rent, and they can keep driving. They can print a proof of payment.
+2. The company has 14 days to hand over the original papers, the signed change of ownership, every key, and to take off the tracker. The papers and the change of ownership cannot be left out. Missing keys need a reason. The insurance can follow.
+3. The driver signs with their full name, or says what is missing.
+4. If it is late, the driver can ask our team. If we agree, the company gets 7 more days.
+5. The driver registers and insures the car in their own name, and sends both papers. For a managed car the insurer is asked to change the name on the policy.
+
+A managed car leaves our care once the papers are signed for. The proof of payment does not replace the signed change of ownership. The change at the licensing office happens outside Junction.
 
 ## Connecting a company's own fleet software
 
@@ -408,7 +459,7 @@ flowchart LR
 | Owner and driver had no way to talk | Call and message from either page |
 | No record of the car's condition when it changed hands | Odometer and condition at handover and return, seen by both |
 | Managed costs were one total | Each premium and repair is listed |
-| A car paid off by its driver stayed with the company | It leaves the fleet |
+| A car paid off by its driver stayed with the company | It leaves the fleet, and the papers are handed over and signed for |
 | An application could wait for ever | The owner has 3 days from the day Junction has checked the driver. A reminder goes out in the last day, then the application closes and the driver may apply elsewhere |
 | Handover had no photos and no signature | Up to 8 photos from each side. The driver signs with their full name or says what is wrong. The owner can correct it until it is signed |
 | Returning a deposit was not recorded | Settled once: sent back (with the transfer reference), used for unpaid money, or kept with a reason |

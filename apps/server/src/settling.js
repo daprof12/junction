@@ -1,11 +1,13 @@
 // The parts of an agreement people argue about: how the car was when it changed hands, what became
-// of the deposit, and money the driver says was paid and the company says was not. Each side puts
+// of the deposit, the papers of a car that is paid for, and money the driver says was paid and the company says was not. Each side puts
 // its word and its photos on record. When they cannot agree, our team decides and says why.
 import { randomUUID } from 'node:crypto';
 import { AppError } from './domain.js';
-import { money, text } from './fleet.js';
+import { TRANSFER_ITEMS, money, text } from './fleet.js';
 
 export const PHOTOS_EACH = 8; // from each side, for each record
+const NEED = ['papers', 'change', 'keys']; // the insurance may run on in the old name until the insurer changes it
+const MORE_DAYS = 7; // what a company gets when we decide it must still hand something over
 export const WAIT_DAYS = 3; // how long a company has before the driver can bring an unanswered matter to us
 const WAIT_MS = WAIT_DAYS * 86_400_000;
 const SIDES = ['given', 'returned'];
@@ -75,6 +77,9 @@ export function createSettling({ platform, fleet, phoneOf }) {
         if (!record) throw new AppError(409, 'no_record', 'Record the odometer and condition first');
         if (record.answer?.agreed) throw new AppError(409, 'agreed', 'The driver has already agreed to this record');
         list = record.photos ??= [];
+      } else if (target === 'transfer') {
+        if (!fleet.passing(contract)) throw new AppError(409, 'bad_state', 'The papers are already settled');
+        list = contract.transfer.photos;
       } else {
         const item = byId(target);
         if (item.contractId !== contract.id) throw new AppError(404, 'not_found', 'Disagreement not found');
@@ -91,7 +96,7 @@ export function createSettling({ platform, fleet, phoneOf }) {
 
     photo(role, subjectId, contractId, photoId) {
       const contract = role === 'driver' ? forDriver(subjectId, contractId) : role === 'company' ? forCompany(subjectId, contractId) : contractOf(contractId);
-      const kept = [...SIDES.map((s) => contract[s]), ...[...fleet.disagreements.values()].filter((x) => x.contractId === contractId)];
+      const kept = [...SIDES.map((s) => contract[s]), contract.transfer, ...[...fleet.disagreements.values()].filter((x) => x.contractId === contractId)];
       const found = kept.flatMap((x) => x?.photos ?? []).find((x) => x.id === photoId);
       if (!found) throw new AppError(404, 'not_found', 'Photo not found');
       return found;
@@ -111,6 +116,38 @@ export function createSettling({ platform, fleet, phoneOf }) {
         if (version !== (record.version ?? 1)) throw new AppError(409, 'changed', 'The record has changed. Look at it again before you sign.');
       }
       record.answer = agree ? { agreed: true, name: mine, note: '', at: now() } : { agreed: false, name: '', note: text(note, 'What is wrong', 500), at: now() };
+      return fleet.statement(contract);
+    },
+
+    // ---- the papers, once the car is paid for ----
+    // What the company hands over. Anything left out needs a reason, which the driver reads before signing.
+    handPapers(companyId, contractId, { given = [], note }) {
+      const contract = forCompany(companyId, contractId);
+      if (!fleet.passing(contract)) throw new AppError(409, 'bad_state', 'There are no papers to hand over on this contract');
+      const x = contract.transfer;
+      if (!Array.isArray(given)) throw new AppError(400, 'bad_items', 'Tick what you are handing over');
+      const items = Object.keys(TRANSFER_ITEMS).filter((key) => given.includes(key) || (key === 'insurance' && x.given.includes(key)));
+      const missing = Object.keys(TRANSFER_ITEMS).filter((key) => !items.includes(key));
+      if (missing.some((key) => ['papers', 'change'].includes(key))) throw new AppError(400, 'missing_papers', 'The original papers and the signed change of ownership must be handed over');
+      const why = text(note, 'Why something is missing', 300, NEED.some((key) => missing.includes(key)));
+      Object.assign(x, { given: items, note: why, handedAt: now(), answer: null });
+      return fleet.statement(contract);
+    },
+
+    // The driver signs for them, or says what is missing. handedAt says which handover they are answering.
+    takePapers(driverId, contractId, { agree, name, note, handedAt }) {
+      const contract = forDriver(driverId, contractId);
+      const x = contract.transfer;
+      if (!fleet.passing(contract) || !x.handedAt) throw new AppError(409, 'bad_state', 'There are no papers to sign for yet');
+      if (typeof agree !== 'boolean') throw new AppError(400, 'missing_field', 'Say whether you have everything');
+      const mine = platform.driver(driverId).name;
+      if (agree) {
+        if (plain(name) !== plain(mine)) throw new AppError(400, 'bad_name', `Type your name as it is on your account: ${mine}`);
+        if (handedAt !== x.handedAt) throw new AppError(409, 'changed', 'The list has changed. Look at it again before you sign.');
+        x.doneAt = now();
+        for (const item of fleet.disagreements.values()) if (item.contractId === contract.id && item.kind === 'papers' && item.status === 'OPEN') Object.assign(item, { status: 'SETTLED', closedAt: now() });
+      }
+      x.answer = agree ? { agreed: true, name: mine, note: '', at: now() } : { agreed: false, name: '', note: text(note, 'What is missing', 500), at: now() };
       return fleet.statement(contract);
     },
 
@@ -161,9 +198,24 @@ export function createSettling({ platform, fleet, phoneOf }) {
         if (!deposit || contract.status !== 'ENDED') throw new AppError(409, 'no_deposit', 'There is no deposit to settle on this contract');
         if (!contract.deposit && !waited(contract.endedAt)) throw wait(contract.endedAt);
         about = { ref: '', amountKobo: deposit.amountKobo, claimedAt: contract.endedAt, refused: null };
-      } else throw new AppError(400, 'bad_kind', 'Choose a payment or the deposit');
+      } else if (kind === 'papers') {
+        const x = contract.transfer;
+        if (!fleet.passing(contract)) throw new AppError(409, 'bad_state', 'There are no papers to ask about on this contract');
+        const since = x.answer ? x.answer.at : x.handedAt ? null : x.dueAt - WAIT_MS; // straight away once they are late
+        if (since === null) throw new AppError(409, 'bad_state', 'Say first whether you have everything');
+        if (!waited(since)) throw wait(since);
+        about = { ref: '', amountKobo: 0, claimedAt: x.startedAt, refused: null };
+      } else if (kind === 'charge') {
+        const charge = contract.charges?.find((x) => x.id === ref);
+        if (!charge || charge.paidAt || charge.cancelledAt) throw new AppError(404, 'not_found', 'Charge not found');
+        about = { ref: charge.id, amountKobo: charge.amountKobo, claimedAt: charge.at, refused: { reason: `${charge.what}: ${charge.reason}`, at: charge.at } };
+      } else if (kind === 'loss') {
+        if (!contract.loss || contract.loss.ref) throw new AppError(409, 'bad_state', 'There is nothing to ask about here');
+        about = { ref: '', amountKobo: contract.loss.amountKobo, claimedAt: contract.loss.at, refused: { reason: contract.loss.reason, at: contract.loss.at } };
+      } else throw new AppError(400, 'bad_kind', 'Choose what we should look at');
       const same = [...fleet.disagreements.values()].find((x) => x.contractId === contractId && x.kind === kind && x.ref === about.ref && x.status !== 'SETTLED');
-      if (same) throw new AppError(409, 'duplicate', same.status === 'OPEN' ? 'Our team is already looking at this' : 'Our team has already decided this');
+      // Papers can go missing again after we decided, so that may be asked again.
+      if (same && !(kind === 'papers' && same.status !== 'OPEN')) throw new AppError(409, 'duplicate', same.status === 'OPEN' ? 'Our team is already looking at this' : 'Our team has already decided this');
       const item = {
         id: randomUUID(), kind, contractId, companyId: contract.companyId, driverId, ...about,
         note: text(note, 'What happened', 500), answer: null, photos: [], status: 'OPEN', decision: null, at: now(),
@@ -187,6 +239,15 @@ export function createSettling({ platform, fleet, phoneOf }) {
       const why = text(reason, 'Your reason', 500);
       const contract = contractOf(item.contractId);
       let kobo = 0;
+      if (uphold && item.kind === 'papers') contract.transfer.dueAt = now() + MORE_DAYS * 86_400_000;
+      if (uphold && item.kind === 'papers') contract.transfer.lateAt = null;
+      if (uphold && item.kind === 'charge') contract.charges.find((x) => x.id === item.ref).cancelledAt = now();
+      if (uphold && item.kind === 'loss') {
+        kobo = money(amountKobo, 'What goes to the driver', true);
+        if (contract.loss.ref) throw new AppError(409, 'bad_state', 'The driver’s share was already sent');
+        if (kobo > contract.loss.paidKobo) throw new AppError(400, 'bad_amount', 'That is more than the insurer paid');
+        Object.assign(contract.loss, { amountKobo: kobo, reason: why });
+      }
       if (uphold && item.kind === 'payment') {
         kobo = item.amountKobo;
         fleet.recordPayment(item.companyId, contract.id, { amountKobo: kobo, ref: item.ref, method: 'junction' });

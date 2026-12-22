@@ -13,7 +13,8 @@ import { TYPES, USAGES, nameOf, pick, signUpCompany } from '/company-signup.js';
 import { bar } from '/plans.js';
 import { documentNotices, headerTools, pushOff } from '/messaging.js';
 import { table } from '/ops-ui.js';
-import { activeDrivers, app, badge, chips, count, day, get, go, heading, justStarted, liveCars, monthReport, need, nowDoing, pageHead, refresh, runByUs, send, sendFile, todoList, when, words } from '/company-core.js';
+import { CLAIM, JOB, carePhotos, lineRows, record, scheduleRows } from '/care.js';
+import { activeDrivers, app, badge, chips, count, day, get, go, heading, justStarted, liveCars, monthReport, need, nowDoing, pageHead, passing, refresh, runByUs, send, sendFile, todoList, when, words } from '/company-core.js';
 import { addCar, carBoard, carFlags, cars, faultStep, openCar, showCars } from '/company-cars.js';
 import { drivers, openDriver, payStep, review, talkTo } from '/company-drivers.js';
 import { newPlan } from '/company-offers.js';
@@ -64,8 +65,10 @@ function waitingFor(d) {
   for (const x of d.drivers.filter((y) => !runByUs(d, y))) {
     const c = x.contract;
     const open = () => openDriver(c.contractId);
-    for (const y of c.asked) if (y.status === 'OPEN' && !y.answer) add(`asked:${y.id}`, 'flag', `${x.name} asked Junction to look at a ${y.kind}`, 'Give your side before we decide', open);
+    for (const y of c.asked) if (y.status === 'OPEN' && !y.answer) add(`asked:${y.id}`, 'flag', `${x.name} asked Junction to look at ${{ papers: 'the papers', charge: 'a charge', loss: 'their share' }[y.kind] ?? `a ${y.kind}`}`, 'Give your side before we decide', open);
     for (const side of ['given', 'returned']) if (c[side]?.answer && !c[side].answer.agreed) add(`record:${c.contractId}:${side}:${c[side].answer.at}`, 'car', `${x.name} disagrees about ${c.plate}`, c[side].answer.note, open);
+    if (passing(x) && c.transfer.state !== 'check') add(`papers:${c.contractId}:${c.transfer.state}:${c.transfer.late}`, 'doc', c.transfer.state === 'missing' ? `${x.name} is missing papers for ${c.plate}` : `Hand over the papers of ${c.plate}`, c.transfer.state === 'missing' ? c.transfer.answer.note : `${x.name} has paid in full · by ${day(c.transfer.dueAt)}`, open, c.transfer.late ? 'risk' : '');
+    else if (c.status === 'ACTIVE' && c.toOwnKobo && c.toOwnKobo <= 4 * c.terms.periodKobo) add(`nearly:${c.contractId}`, 'car', `${x.name} is close to owning ${c.plate}`, `${naira(c.toOwnKobo)} left. Get the papers ready`, open);
     if (c.deposit?.state === 'owed') add(`deposit:${c.contractId}:owed`, 'Wallet', `Send ${naira(c.deposit.toReturnKobo)} back to ${x.name}`, 'Junction decided this', open);
     if (c.deposit?.state === 'due') add(`deposit:${c.contractId}`, 'Wallet', `Settle ${x.name}’s deposit`, `${naira(c.deposit.amountKobo)} · ${c.plate}`, open);
   }
@@ -82,7 +85,7 @@ function waitingFor(d) {
   if (unpaid.length) add(`awards:${unpaid.map((a) => a.id)}`, 'flag', `${count(unpaid.length, 'bonus', 'bonuses')} to pay`, naira(unpaid.reduce((n, a) => n + a.amountKobo, 0)), to('Drivers', 'Bonuses'));
   list.push(...documentNotices(side.docs, to(d.company.status === 'VERIFIED' ? 'Settings' : 'Home')));
   for (const v of liveCars(d)) for (const flag of carFlags(d, v).filter((x) => !/reported$/.test(x))) add(`care:${v.id}:${flag}`, 'car', `${v.plate}: ${flag.replace(/^./, (c) => c.toLowerCase())}`, 'Renew it, then update the date', () => openCar(v.id));
-  for (const c of side.managed?.cars ?? []) if (c.serviceOverdue) add(`due:${c.plate}`, 'car', `${c.plate} is due for service`, 'Our team will book it', to('Junction service'));
+  for (const c of side.managed?.cars ?? []) for (const x of c.claims) if (['OFFERED', 'APPROVED'].includes(x.status) && x.totalLoss) add(`loss:${c.plate}:${x.status}`, 'alert', `${c.plate} cannot be repaired`, 'See what the insurer pays', to('Junction service'));
   return list;
 }
 
@@ -262,7 +265,19 @@ function askToEnd() {
     }, 'danger'));
 }
 
-const JOB = { REQUESTED: 'Waiting for a price', QUOTED: 'Price being checked', APPROVED: 'Work in progress', DONE: 'Work done, being checked', CONFIRMED: 'Finished', CANCELLED: 'Cancelled' };
+// One car our team runs: its cover, what is due, and every repair with what it cost.
+function openManaged(c) {
+  const pays = { driver: 'the driver', owner: 'you', junction: 'Junction' };
+  modal(c.plate).show(`${c.plate} · ${c.model}`,
+    record('Insurance', c.insured ? ['In force', 'approved'] : ['Being arranged', 'pending'], c.insured ? row('Until', day(c.insuredUntil)) : null),
+    c.stopped ? p({ unsafe: 'Off the road: not safe to drive.', workshop: 'Off the road: in the workshop.', insurance: 'Off the road until it is insured.' }[c.stopped], 'warn') : null,
+    c.stopped && c.driver ? p('The driver is not charged for this time.', 'muted') : null,
+    c.claims.length ? h2('Accidents and claims') : null,
+    ...c.claims.toReversed().map((x) => record(day(x.at), CLAIM[x.status], p(x.description), x.totalLoss ? p('The insurer says the car cannot be repaired.', 'warn') : null, x.approvedKobo ? row('Insurer pays for', naira(x.approvedKobo)) : null, x.excessKobo ? row(x.excessBy ? `Excess, paid by ${pays[x.excessBy]}` : 'Excess', naira(x.excessKobo)) : null)),
+    c.jobs.length ? h2('Service and repairs') : null,
+    ...c.jobs.map((j) => record(j.kind === 'service' ? 'Service' : 'Repair', JOB[j.status], p(`${day(j.at)}: ${j.description}`), ...lineRows(j.lines, j.lines.length ? j.quoteKobo : null), j.insurerKobo ? row('Insurer pays', naira(j.insurerKobo)) : null, j.guaranteeUntil > Date.now() ? row('Guaranteed until', day(j.guaranteeUntil)) : null, ...carePhotos(app.token, j.photos))),
+    h2('Service plan'), ...scheduleRows(c.service.items));
+}
 function service() {
   const { agreement: a, statement: s, cars: list, costs = [] } = app.extra.managed;
   const current = ['REQUESTED', 'OFFERED', 'ACTIVE'].includes(a?.status);
@@ -287,12 +302,9 @@ function service() {
     running && a.service === 'full' && !list.length ? card(h2('Next: hand over your cars'), p('Our team will contact you to collect each car. Money shows here once they start working.', 'muted')) : null,
     ...(s && (a.service !== 'full' || list.length || s.collectedKobo) ? money() : []),
     list.length ? h2(`Cars with our team (${list.length})`) : null,
-    list.length ? board(...list.map((c) => card(el('div', { className: 'itemhead' }, el('strong', { textContent: `${c.plate} · ${c.model}` }), badge(c.jobStatus ? 'At the workshop' : c.driver ? 'Working' : 'Finding a driver', c.driver && !c.jobStatus ? 'approved' : 'pending')),
+    list.length ? board(...list.map((c) => card(el('div', { className: 'itemhead' }, el('strong', { textContent: `${c.plate} · ${c.model}` }), badge(...(c.status === 'WRITTEN_OFF' ? ['Written off', 'bad'] : c.status === 'OWNED_BY_DRIVER' ? ['Sold to the driver', 'approved'] : c.stopped ? ['Off the road', 'bad'] : c.driver ? ['Working', 'approved'] : ['Finding a driver', 'pending']))),
       row('Driver', c.driver ?? 'Being recruited'), row('Insurance', c.insured ? `Until ${day(c.insuredUntil)}` : 'Being arranged'), row('Odometer', `${c.odometerKm.toLocaleString('en-NG')} km`),
-      c.serviceOverdue ? p('Service is due. Our team will book it.', 'warn') : null,
-      c.jobs.length || c.claims.length ? el('details', {}, el('summary', { textContent: 'Repairs and claims' }),
-        ...c.jobs.map((j) => el('div', {}, row(j.description, j.quoteKobo ? naira(j.quoteKobo) : ''), p(`${JOB[j.status] ?? words(j.status)} · ${day(j.at)}`, 'muted'))),
-        ...c.claims.map((x) => el('div', {}, row(`Claim: ${x.description}`, x.approvedKobo ? naira(x.approvedKobo) : ''), p(`${words(x.status)} · ${day(x.at)}`, 'muted')))) : null))) : null,
+      row('Next service', `${c.service.dueKm.toLocaleString('en-NG')} km or ${day(c.service.dueAt)}`), button('Insurance, service and repairs', () => openManaged(c), 'compact')))) : null,
     costs.length ? h2('Costs charged to you') : null,
     costs.length ? table('Costs', ['What', 'Car', 'From', 'When', '#Amount'], costs.map((b) => ({ id: b.id, icon: b.kind === 'premium' ? 'umbrella' : 'wrench', onclick: () => modal('Cost').show(b.what, row('Car', b.plate), row('From', b.vendorName), row('Date', day(b.at)), row('Amount', naira(b.amountKobo))),
       cells: [b.what, b.plate, b.vendorName, { text: day(b.at), sort: b.at }, { text: naira(b.amountKobo), sort: b.amountKobo }] })), '') : null,
@@ -408,7 +420,7 @@ const MORE = { Trips: () => 'What your drivers did', 'Junction service': () => '
 
 let navKey = '';
 function drawNav(d) {
-  const waiting = { Drivers: d.applications.length + activeDrivers(d).filter((x) => x.contract.said.length || x.contract.notice).length, Cars: liveCars(d).filter((v) => carFlags(d, v).length).length,
+  const waiting = { Drivers: d.applications.length + activeDrivers(d).filter((x) => x.contract.said.length || x.contract.notice).length + d.drivers.filter((x) => passing(x) && !runByUs(d, x) && x.contract.transfer.state !== 'check').length, Cars: liveCars(d).filter((v) => carFlags(d, v).length).length,
     'Junction service': side.managed?.agreement?.status === 'OFFERED' ? 1 : 0, Support: d.incidents.filter((i) => i.status === 'OPEN').length + d.tickets.filter((t) => t.status === 'OPEN' && t.messages.at(-1).from === t.role).length };
   const key = JSON.stringify([app.tab, waiting]);
   if (key === navKey) return;

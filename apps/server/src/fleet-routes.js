@@ -143,6 +143,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? fleet.refusePayment(id, m[1], body) : fleet.recordPayment(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/handover$/))) return settling.record(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/transfer$/))) return settling.handPapers(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/deposit$/))) return settling.settleDeposit(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/disagreements\/([\w-]+)$/))) return settling.answer(id, m[1], body);
   }
@@ -169,6 +170,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
   if ((m = match('POST', /^\/v1\/drivers\/me\/applications\/([\w-]+)\/withdraw$/))) return fleet.withdraw(session(req, 'driver').id, m[1]);
   if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/paid$/))) return fleet.sayPaid(session(req, 'driver').id, m[1], body);
   if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/handover$/))) return settling.confirm(session(req, 'driver').id, m[1], body);
+  if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/transfer$/))) return settling.takePapers(session(req, 'driver').id, m[1], body);
   if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/disagree$/))) return settling.ask(session(req, 'driver').id, m[1], body);
   if (route === 'POST /v1/drivers/me/notice') {
     const { id } = session(req, 'driver');

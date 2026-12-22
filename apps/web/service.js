@@ -1,17 +1,13 @@
 // An insurer's or workshop's own desk: only the cars and work assigned to them.
-import { $, api, board, button, card, el, empty, h2, naira, p, panel, render, row, stats, submitOnEnter } from '/common.js';
-import { carRecordCard, downloadCsv, field, vendorForm } from '/widgets.js';
+import { $, api, board, button, card, el, empty, h2, modal, naira, p, panel, render, row, stats, submitOnEnter } from '/common.js';
+import { carRecordCard, choices, downloadCsv, field, vendorForm } from '/widgets.js';
+import { photoBox } from '/handover.js';
+import { CLAIM, COVER, JOB, POLICY, carePhotos, claimFacts, km, lineForm, lineRows, record } from '/care.js';
 import { inboxCard, pushOff } from '/messaging.js';
 
 let token = sessionStorage.getItem('service');
 
 const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' });
-const words = (s) => String(s).toLowerCase().replaceAll('_', ' ');
-const input = (placeholder, props = {}) => {
-  const node = el('input', { placeholder, maxLength: 500, ...props });
-  node.setAttribute('aria-label', placeholder);
-  return node;
-};
 const kobo = (node) => Math.round(Number(node.value) * 100);
 const post = async (path, body) => {
   await api(`/v1/service/${path}`, { method: 'POST', token, body });
@@ -41,62 +37,145 @@ function signIn() {
 }
 
 const head = (x) => `${x.car.plate} · ${x.car.model}`;
+const naira0 = (value = 0) => el('input', { type: 'number', min: 0, inputMode: 'numeric', value: value ? value / 100 : '' });
+const need = (ok, message) => {
+  if (!ok) throw new Error(message);
+};
+const iso = (t) => new Date(t + 3_600_000).toISOString().slice(0, 10); // the day in Lagos
 
+// A button whose form opens in a pop-up. build(box) returns the form; send(body) saves it and closes.
+const ask = (text, path, build, className = 'compact') => button(text, () => {
+  const box = modal(text, () => load().catch((e) => ($('error').textContent = e.message)));
+  const send = async (body, pictures) => {
+    // Photos first: once the step is done the record may be closed to them.
+    await pictures?.send(token, `/v1/service/${path}`, '');
+    await api(`/v1/service/${path}`, { method: 'POST', token, body });
+    box.close();
+  };
+  box.show(text, ...build(box, send));
+}, className);
+// One text box and one button.
+const oneNote = (text, path, step, label, { hint, className, long = true, action = 'Send' } = {}) => ask(text, path, (box, send) => {
+  const note = long ? el('textarea', { maxLength: 300, rows: 3 }) : el('input', { maxLength: 40 });
+  return [hint ? p(hint, 'muted') : null, ...field('snote', label, note), box.act(action, () => {
+    need(note.value.trim(), 'Fill in the box first');
+    return send({ step, note: note.value });
+  }, 'primary')];
+}, className);
+
+// ---- insurer ----
+const POLICY_NEXT = { REQUESTED: 'Give your price.', PRICED: 'Junction is looking at your price.', ACCEPTED: 'Price accepted. Issue the policy once the premium is recorded as paid.', PAID: 'The premium is paid. Issue the policy now: cover starts then.' };
 function policy(x) {
-  const number = input(`Policy number for ${x.car.plate}`, { maxLength: 40 });
-  const premium = input(`Premium for ${x.car.plate}, naira`, { type: 'number', min: 0 });
-  const months = input(`Months of cover for ${x.car.plate}`, { type: 'number', min: 1, max: 12, value: 12 });
-  const reason = input(`Reason for declining ${x.car.plate}`);
-  return card(h2(head(x)), p(`${words(x.cover)} cover · ${words(x.status)}`, x.status === 'REQUESTED' ? 'warn' : 'muted'),
-    x.status === 'ACTIVE' ? row(x.policyNo, `${day(x.startsAt)} to ${day(x.endsAt)} · ${naira(x.premiumKobo)}`) : null,
-    ...(x.status === 'REQUESTED' ? [number, premium, months,
-      button('Issue policy', () => post(`policies/${x.id}`, { accept: true, policyNo: number.value, premiumKobo: kobo(premium), months: Number(months.value) }), 'primary'),
-      reason, button('Decline', () => post(`policies/${x.id}`, { accept: false, note: reason.value }), 'danger')] : []));
+  const path = `policies/${x.id}`;
+  const price = (box, send) => {
+    const premium = naira0(x.premiumKobo);
+    const excess = naira0(x.excessKobo);
+    const months = el('input', { type: 'number', min: 1, max: 12, value: x.months ?? 12 });
+    return [row('Cover', COVER[x.cover]), x.valueKobo ? row('Value of the car', naira(x.valueKobo)) : null, ...field('sprem', 'Premium, naira', premium), ...field('sexc', 'Excess on each claim, naira', excess), ...field('smon', 'Months of cover', months),
+      box.act('Send the price', () => send({ step: 'price', premiumKobo: kobo(premium), excessKobo: kobo(excess), months: Number(months.value) }), 'primary')];
+  };
+  const change = x.newHolder && !x.newHolder.doneAt;
+  const status = change ? ['Change the name', 'pending'] : x.status === 'ACTIVE' && x.endsAt < Date.now() ? ['Ended', ''] : { PRICED: ['Price sent', ''], REQUESTED: ['Give a price', 'pending'], ACCEPTED: ['Waiting for the premium', ''], PAID: ['Issue the policy', 'pending'] }[x.status] ?? POLICY[x.status];
+  return record(head(x), status, row('Cover', COVER[x.cover]), x.valueKobo ? row('Value of the car', naira(x.valueKobo)) : null, x.premiumKobo ? row('Premium', naira(x.premiumKobo)) : null, x.premiumKobo ? row('Excess', naira(x.excessKobo ?? 0)) : null,
+    x.policyNo ? row(x.policyNo, `${day(x.startsAt)} to ${day(x.endsAt)}`) : null, POLICY_NEXT[x.status] ? p(POLICY_NEXT[x.status], 'muted') : null, ['REFUSED', 'DECLINED'].includes(x.status) ? p(x.history.at(-1).note, 'muted') : null,
+    change ? p(`The car is paid for. Put the policy in the name of ${x.newHolder.name}.`) : null,
+    el('div', { className: 'actions' }, ...[['REQUESTED', 'PRICED'].includes(x.status) ? ask(x.status === 'PRICED' ? 'Change the price' : 'Give a price', path, price, 'compact primary') : null,
+      ['REQUESTED', 'PRICED'].includes(x.status) ? oneNote('Decline', path, 'decline', 'Reason', { className: 'compact danger' }) : null,
+      x.status === 'PAID' ? ask('Issue the policy', path, (box, send) => {
+        const number = el('input', { maxLength: 40 });
+        return [p(`${x.months} months of cover start now, or when the current policy ends.`, 'muted'), ...field('spol', 'Policy number', number), box.act('Issue it', () => send({ step: 'issue', policyNo: number.value }), 'primary')];
+      }, 'compact primary') : null,
+      change ? button('The name is changed', () => post(path, { step: 'change_name' }), 'compact primary') : null].filter(Boolean)));
 }
 
 function claim(x) {
-  const approved = input(`Approved amount for ${x.car.plate}, naira`, { type: 'number', min: 0 });
-  const excess = input(`Excess for ${x.car.plate}, naira`, { type: 'number', min: 0 });
-  const note = input(x.status === 'APPROVED' ? `Payment reference for ${x.car.plate}` : `Note or reason for ${x.car.plate}`);
-  const act = (step) => post(`claims/${x.id}`, { step, note: note.value, approvedKobo: kobo(approved), excessKobo: kobo(excess) });
-  const open = !['REJECTED', 'SETTLED'].includes(x.status);
-  const assessing = x.status === 'ASSESSING';
-  return card(h2(`Claim · ${head(x)}`), p(`${day(x.incidentAt)} · ${x.description}`),
-    p(`${words(x.status)}${x.approvedKobo ? ` · ${naira(x.approvedKobo)}, excess ${naira(x.excessKobo)}` : ''}`, open ? 'warn' : 'muted'),
-    assessing ? approved : null, assessing ? excess : null, open ? note : null,
-    x.status === 'SUBMITTED' ? button('Start assessment', () => act('assess'), 'primary') : null,
-    assessing ? button('Approve claim', () => act('approve'), 'primary') : null,
-    x.status === 'APPROVED' ? button('Mark settled', () => act('settle'), 'primary') : null,
-    x.status === 'SUBMITTED' || assessing ? button('Reject claim', () => act('reject'), 'danger') : null);
+  const path = `claims/${x.id}`;
+  const is = (...list) => list.includes(x.status);
+  const offer = (box, send) => {
+    const type = choices([['repair', 'It can be repaired'], ['loss', 'It cannot be repaired']]);
+    const most = naira0();
+    const excess = naira0(d0.policies.find((y) => y.id === x.policyId)?.excessKobo ?? 0);
+    const note = el('input', { maxLength: 200 });
+    const pictures = photoBox('Your report or photos (optional)', 'cphotos');
+    return [...(x.covers === 'own' ? field('stype', 'The car', type) : []), ...field('smost', 'Amount you approve, naira', most), ...field('sless', 'Less the excess, naira', excess), ...field('soffer', 'Note (optional)', note), ...pictures.nodes,
+      box.act('Send the offer', () => send({ step: 'offer', approvedKobo: kobo(most), excessKobo: kobo(excess), totalLoss: x.covers === 'own' && type.value === 'loss', note: note.value }, pictures), 'primary')];
+  };
+  const status = { SUBMITTED: ['New', 'pending'], ASSESSING: ['Being looked at', 'pending'], INFO_NEEDED: ['Waiting for Junction', ''], OFFERED: ['Offer sent', ''], APPROVED: ['Offer accepted. Pay it', 'pending'], SETTLED: ['Paid', 'approved'] }[x.status] ?? CLAIM[x.status];
+  return record(`Claim · ${head(x)}`, status, OPEN.includes(x.status) ? p(`${x.late ? 'This was due by' : 'Settle by'} ${day(x.settleBy)}`, x.late ? 'warn' : 'muted') : null, ...claimFacts(x),
+    x.driver ? row('Driver', [x.driver.name, x.driver.phone].filter(Boolean).join(' · ')) : null, x.visitAt ? row('Inspection', day(x.visitAt)) : null, is('ASSESSING', 'WITHDRAWN', 'REJECTED') && x.history.at(-1).note ? p(`Latest: ${x.history.at(-1).note}`, 'muted') : null, ...carePhotos(token, x.photos),
+    el('div', { className: 'actions' }, ...[is('SUBMITTED') ? ask('Start', path, (box, send) => {
+      const visit = el('input', { type: 'date', min: iso(Date.now()) });
+      return [p('The driver is told to keep the car as it is until you have seen it.', 'muted'), ...field('svisit', 'Day you inspect the car (optional)', visit), box.act('Start', () => send({ step: 'assess', visitOn: visit.value || undefined }), 'primary')];
+    }, 'compact primary') : null,
+    is('ASSESSING') ? ask('Make an offer', path, offer, 'compact primary') : null,
+    is('SUBMITTED', 'ASSESSING') ? oneNote('Ask a question', path, 'ask', 'What you need', { hint: 'Such as a police report, licence or repair estimate.' }) : null,
+    is('APPROVED') ? oneNote('Record the payment', path, 'settle', 'Payment reference', { action: 'Record it', className: 'compact primary', long: false, hint: x.covers === 'own' && !x.totalLoss ? 'Pay the workshop your part of the repair first.' : 'Send the money first.' }) : null,
+    is('SUBMITTED', 'ASSESSING', 'INFO_NEEDED') ? oneNote('Turn it down', path, 'reject', 'Reason, which Junction and the driver see', { className: 'compact danger' }) : null].filter(Boolean)));
 }
+const OPEN = ['SUBMITTED', 'ASSESSING', 'INFO_NEEDED', 'OFFERED', 'APPROVED'];
 
+// ---- workshop ----
 function job(x) {
-  const price = input(`Quote for ${x.car.plate}, naira`, { type: 'number', min: 0 });
-  const note = input(`Notes on ${x.car.plate}`);
-  const odo = input(`Odometer of ${x.car.plate}, km`, { type: 'number', min: 0 });
-  const act = (step) => post(`jobs/${x.id}`, { step, note: note.value, amountKobo: kobo(price), odometerKm: Number(odo.value) });
-  const quoting = ['REQUESTED', 'QUOTED'].includes(x.status);
-  return card(h2(`${words(x.kind)} · ${head(x)}`), p(x.description), p(words(x.status), 'warn'),
-    x.quoteKobo ? row('Your quote', naira(x.quoteKobo)) : null,
-    x.driver ? row('Driver', `${x.driver.name}${x.driver.phone ? ` · ${x.driver.phone}` : ''}`) : null,
-    ...(quoting ? [price, note, button('Send quote', () => act('quote'), 'primary'), button('Decline job', () => act('decline'), 'danger')] : []),
-    x.status === 'APPROVED' ? button('Car received, start work', () => act('start'), 'primary') : null,
-    ...(x.status === 'IN_WORKSHOP' ? [odo, note, button('Work finished', () => act('done'), 'primary')] : []),
-    x.status === 'DONE' ? p('Waiting for Junction to check the work.', 'muted') : null);
+  const path = `jobs/${x.id}`;
+  const is = (...list) => list.includes(x.status);
+  const quote = (box, send) => {
+    const lines = lineForm(x.lines);
+    const visit = el('input', { type: 'date', min: iso(Date.now()), value: iso(Math.max(x.visitAt, Date.now())) });
+    const note = el('input', { maxLength: 300 });
+    return [p(x.description), ...lines.nodes, ...field('sday', 'Day you can take the car', visit), ...field('sqnote', 'Note (optional)', note), box.act('Send the price', () => send({ step: 'quote', lines: lines.read(), visitOn: visit.value, note: note.value }), 'primary')];
+  };
+  const extra = (box, send) => {
+    const lines = lineForm();
+    const why = el('textarea', { maxLength: 300, rows: 2 });
+    return [p('Do not start it before Junction answers.', 'muted'), ...field('swhy', 'What you found', why), ...lines.nodes, box.act('Ask Junction', () => {
+      need(why.value.trim(), 'Say what you found');
+      return send({ step: 'extra', lines: lines.read(), note: why.value });
+    }, 'primary')];
+  };
+  const done = (box, send) => {
+    const work = el('textarea', { maxLength: 500, rows: 3 });
+    const reading = el('input', { type: 'number', inputMode: 'numeric', min: x.car.odometerKm ?? 0 });
+    const days = el('input', { type: 'number', min: 0, max: 730, value: 30 });
+    const invoice = el('input', { maxLength: 40 });
+    const pictures = photoBox('Photos of the work and the old parts', 'jphotos');
+    return [...field('swork', 'What you did', work), ...field('sodo', 'Odometer now, km', reading), ...field('sguar', 'Guarantee, days', days), ...field('sinv', 'Invoice number (optional)', invoice), ...pictures.nodes, box.act('The work is finished', () => {
+      need(work.value.trim() && reading.value, 'Say what you did and give the odometer');
+      return send({ step: 'done', note: work.value, odometerKm: Number(reading.value), guaranteeDays: Number(days.value), invoiceNo: invoice.value }, pictures);
+    }, 'primary')];
+  };
+  const status = { REQUESTED: ['Give a price', 'pending'], QUOTED: ['Price sent', ''], APPROVED: ['Go ahead', 'pending'], IN_WORKSHOP: ['With you', 'pending'], DONE: ['Junction is checking', ''] }[x.status] ?? JOB[x.status];
+  return record(`${x.kind === 'service' ? 'Service' : 'Repair'} · ${head(x)}`, x.extra ? ['Extra work asked for', ''] : status, p(x.description), x.guaranteeOf ? p('This is under your guarantee, so there is no charge.', 'warn') : null, is('REQUESTED', 'QUOTED', 'APPROVED') ? row('Day', day(x.visitAt)) : null,
+    x.driver && !is('REQUESTED', 'QUOTED') ? row('Driver', [x.driver.name, x.driver.phone].filter(Boolean).join(' · ')) : null, x.car.odometerKm !== null ? row('Odometer', km(x.car.odometerKm)) : null, ...lineRows(x.lines, x.quoteKobo || null),
+    x.extra ? p(`You asked for ${naira(x.extra.amountKobo)} more: ${x.extra.note}`) : null, x.insurerKobo ? row('The insurer pays you', naira(x.insurerKobo)) : null, x.billedKobo ? row('Junction pays you', `${naira(x.billedKobo)} less our fee`) : null, x.guaranteeUntil ? row('Your guarantee ends', day(x.guaranteeUntil)) : null,
+    is('IN_WORKSHOP', 'CANCELLED') && x.history.at(-1).status !== 'EXTRA_ASKED' && x.history.at(-1).note ? p(`Junction: ${x.history.at(-1).note}`, 'warn') : null, ...carePhotos(token, x.photos),
+    el('div', { className: 'actions' }, ...[is('REQUESTED', 'QUOTED') ? ask(is('QUOTED') ? 'Change the price' : 'Give a price', path, quote, 'compact primary') : null, is('REQUESTED', 'QUOTED') ? oneNote('Decline', path, 'decline', 'Reason', { className: 'compact danger' }) : null,
+      is('APPROVED') ? button('The car is here', () => post(path, { step: 'start' }), 'compact primary') : null,
+      is('IN_WORKSHOP') && !x.extra ? ask('Finish the work', path, done, 'compact primary') : null, is('IN_WORKSHOP') && !x.extra ? ask('Ask for extra work', path, extra) : null].filter(Boolean)));
 }
+let d0 = null; // the last answer from the server, for forms that need more than their own record
+
+// What needs this partner comes first, then what is running, then what is over.
+const TURN = ['REQUESTED', 'PAID', 'SUBMITTED', 'ASSESSING', 'APPROVED', 'IN_WORKSHOP'];
+const OVER = ['ACTIVE', 'DECLINED', 'REFUSED', 'SETTLED', 'REJECTED', 'WITHDRAWN', 'CONFIRMED', 'CANCELLED'];
+const rank = (x) => (TURN.includes(x.status) || (x.newHolder && !x.newHolder.doneAt) ? 0 : OVER.includes(x.status) ? 2 : 1);
+const waitingStat = (d) => {
+  const n = (d.kind === 'insurer' ? [...d.policies, ...d.claims] : d.jobs).filter((x) => rank(x) === 0).length;
+  return ['Waiting for you', n, n > 0];
+};
+const inOrder = (list) => [...list].sort((m, n) => rank(m) - rank(n));
 
 const TABS = ['Home', 'Work', 'Vehicles', 'Money', 'Report', 'Profile'];
 let tab = TABS[0];
 
 const PAGES = {
   Home: (d) => [
-    stats([['Cars assigned to you', d.cars.length], ['Junction owes you', naira(d.money.owedKobo)], d.kind === 'insurer' ? ['Claims', d.claims.length] : ['Jobs', d.jobs.length]]),
+    stats([waitingStat(d), ['Cars assigned to you', d.cars.length], ['Junction owes you', naira(d.money.owedKobo)], d.kind === 'insurer' ? ['Claims', d.claims.length] : ['Jobs', d.jobs.length]]),
     d.status === 'PENDING' ? p('Junction has not approved your account yet. Finish the steps below; cars are sent to you once approved.', 'warn') : null,
     board(card(h2('Getting set up'), ...d.checklist.map((x) => row(x.step, x.done ? '✓ Done' : 'Not yet'))), inboxCard(token)),
   ],
   Work: (d) => [board(...(d.kind === 'insurer'
-    ? [panel('Cover requests and policies', d.policies.map(policy), 'No cover requests yet.'), panel('Claims', d.claims.map(claim), 'No claims.')]
-    : [panel('Jobs', d.jobs.map(job), 'No jobs yet. Work we send you appears here.')]))],
+    ? [panel('Cover requests and policies', inOrder(d.policies).map(policy), 'No cover requests yet.'), panel('Claims', inOrder(d.claims).map(claim), 'No claims.')]
+    : [panel('Jobs', inOrder(d.jobs).map(job), 'No jobs yet. Work we send you appears here.')]))],
   Vehicles: (d) => [d.vehicles.length ? card(...d.vehicles.map(carRecordCard)) : empty('No cars assigned yet.')],
   Money: (d) => [
     stats([['Billed', naira(d.money.billedKobo)], ['Junction fee', naira(d.money.feeKobo)], ['Paid to you', naira(d.money.paidKobo)], ['Still owed', naira(d.money.owedKobo)]]),
@@ -117,6 +196,7 @@ const PAGES = {
 
 async function load() {
   const d = await api('/v1/service/overview', { token });
+  d0 = d;
   // The form is only rebuilt when what it holds changes, so typing is not lost.
   const key = tab === 'Profile' ? [tab, d.bank, d.regNo, d.licenceNo, d.contactName, d.phone, d.email, d.address, d.state, d.services] : [tab, d];
   render(JSON.stringify(key), () => [
@@ -133,7 +213,7 @@ async function load() {
 
 async function poll() {
   // Do not redraw while someone is typing.
-  if (token && !document.activeElement?.matches('input, select, textarea')) {
+  if (token && !document.querySelector('dialog.modal') && !document.activeElement?.matches('input, select, textarea')) {
     try { await load(); } catch (e) {
       if (e.status === 401) { token = null; sessionStorage.removeItem('service'); signIn(); }
       else $('error').textContent = e.message;

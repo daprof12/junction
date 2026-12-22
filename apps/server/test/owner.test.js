@@ -133,7 +133,7 @@ test('a car that is paid off leaves the company behind', async (t) => {
   const c = x.hire(a, d, x.plan(a, { type: 'drive_to_own', totalKobo: 2_000_000 }), x.car(a, 'A-1'));
   x.fleet.recordPayment(a.id, c.id, { amountKobo: 1_500_000, ref: 'P1' });
   assert.equal(x.platform.driver(d.id).partnerId, null);
-  assert.ok((await x.inbox(d)).some((m) => /A-1 is now yours/.test(m)));
+  assert.ok((await x.inbox(d)).some((m) => /A-1 is paid for in full/.test(m)));
   assert.equal(x.fleet.openTicket('driver', d.id, { subject: 'Help', message: 'Hi' }).companyId, null);
 });
 

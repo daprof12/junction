@@ -2,7 +2,7 @@
 import { api, board, button, el, h2, naira, p, render, row } from '/common.js';
 import { signUpRows, ticketCard } from '/widgets.js';
 import { icon } from '/icons.js';
-import { depositCard, disagreementCard, recordCard } from '/handover.js';
+import { depositCard, disagreementCard, lossCard, recordCard, transferCard } from '/handover.js';
 import { openSos, sosRow } from '/ops-safety.js';
 import { ago, badge, day, facts, filePane, footbar, headline, input, matchForm, part, popup, section, step, tiles, toast, when, withReason, words } from '/ops-ui.js';
 
@@ -92,20 +92,29 @@ export function createDashboard({ token: tokenNow, may, go, refresh }) {
     }, uphold ? 'primary' : '');
     const back = input('Amount to send back (₦)', { type: 'number', min: 0, value: kept / 100 });
     const deposit = x.kind === 'deposit';
-    const paysOff = !deposit && c.toOwnKobo !== null && x.amountKobo >= c.toOwnKobo;
+    const title = { deposit: 'Deposit disagreement', papers: 'Papers not handed over', charge: 'Charge disagreement', loss: 'Write-off disagreement' }[x.kind] ?? 'Payment disagreement';
+    const share = input('The driver’s share (₦)', { type: 'number', min: 0, value: x.amountKobo / 100 });
+    // What each answer does: [when the company is right, when the driver is right].
+    const means = {
+      deposit: ['The deposit stays as the company settled it.', 'The company is asked to send this amount and record it. This does not move money.'],
+      papers: ['Nothing changes. The driver can ask again if the papers stay late.', 'The company gets 7 more days to hand over what is missing.'],
+      charge: ['The driver still has to pay it.', 'The charge is cancelled.'], loss: ['The share stays as it is.', 'The driver’s share becomes this amount. This does not move money.'],
+    }[x.kind];
+    const paysOff = x.kind === 'payment' && c.toOwnKobo !== null && x.amountKobo >= c.toOwnKobo;
     return {
-      id: x.id, icon: 'Wallet', label: deposit ? 'Deposit disagreement' : 'Payment disagreement', hint: `${x.driverName} and ${x.companyName} · ${naira(x.amountKobo)}`, end: badge(x.answer ? 'Both sides heard' : 'Open', 'pending'),
-      onclick: () => popup(deposit ? 'Deposit disagreement' : 'Payment disagreement', (sheet) => [headline(`${x.driverName} and ${x.companyName}`, badge(x.answer ? 'Both sides heard' : 'Company has not answered', 'pending')),
+      id: x.id, icon: 'Wallet', label: title, hint: [`${x.driverName} and ${x.companyName}`, x.amountKobo ? naira(x.amountKobo) : x.plate].join(' · '), end: badge(x.answer ? 'Both sides heard' : 'Open', 'pending'),
+      onclick: () => popup(title, (sheet) => [headline(`${x.driverName} and ${x.companyName}`, badge(x.answer ? 'Both sides heard' : 'Company has not answered', 'pending')),
         disagreementCard(token, x),
-        facts(['Driver', x.driverPhone ? `${x.driverName} · ${x.driverPhone}` : x.driverName], ['Company', `${x.companyName} · ${x.companyPhone}`], ['Car', x.plate], deposit ? null : ['Told the company', day(x.claimedAt)], ['Asked us', when(x.at)],
+        facts(['Driver', x.driverPhone ? `${x.driverName} · ${x.driverPhone}` : x.driverName], ['Company', `${x.companyName} · ${x.companyPhone}`], ['Car', x.plate], x.kind === 'payment' ? ['Told the company', day(x.claimedAt)] : null, ['Asked us', when(x.at)],
           ['Charged so far', naira(c.chargedKobo)], ['Paid so far', naira(c.paidKobo)], ['Driver owes', naira(c.arrearsKobo)]),
         x.managed ? p('Our fleet team runs this car, so the company here is us. Someone else than the person who answered the driver should decide.', 'warn') : null,
+        x.kind === 'papers' ? transferCard(token, c, false) : null, x.kind === 'loss' ? lossCard(c) : null, x.kind === 'charge' ? row('Charged', `${naira(x.amountKobo)} on ${day(x.claimedAt)}`) : null,
         deposit ? depositCard(c) : null, deposit ? recordCard(token, c, 'given') : null, deposit ? recordCard(token, c, 'returned') : null,
         part('What they agreed', p(c.terms.description)),
         part('Payments recorded', ...(c.payments.length ? c.payments.slice(-6).toReversed().map((y) => row(`${day(y.at)} · ${y.ref}`, naira(y.amountKobo))) : [p('None yet.', 'muted')])),
-        footbar(verdict(sheet, 'The company is right', false, deposit ? 'The deposit stays as the company settled it.' : 'The payment does not count.', []),
-          verdict(sheet, 'The driver is right', true, deposit ? 'The company is asked to send this amount and record it. This does not move money.' : `${naira(x.amountKobo)} counts as paid from now.${paysOff ? ' That pays the car off, and it becomes the driver’s.' : ''}`,
-            deposit ? [sent ? p(`${naira(sent)} is recorded as sent already, and ${naira(kept)} was kept. Enter more than ${naira(kept)} only if that transfer never arrived: its record is then removed.`, 'warn') : null, back].filter(Boolean) : [], () => (deposit ? { amountKobo: Math.round(Number(back.value) * 100) } : {})))]),
+        footbar(verdict(sheet, 'The company is right', false, means?.[0] ?? 'The payment does not count.', []),
+          verdict(sheet, 'The driver is right', true, means?.[1] ?? `${naira(x.amountKobo)} counts as paid from now.${paysOff ? ' That pays the car off, and it becomes the driver’s.' : ''}`,
+            deposit ? [sent ? p(`${naira(sent)} is recorded as sent already, and ${naira(kept)} was kept. Enter more than ${naira(kept)} only if that transfer never arrived: its record is then removed.`, 'warn') : null, back].filter(Boolean) : x.kind === 'loss' ? [facts(['The insurer paid', naira(c.loss.paidKobo)], ['The driver has paid in', naira(c.paidKobo)]), share] : [], () => (deposit || x.kind === 'loss' ? { amountKobo: Math.round(Number((deposit ? back : share).value) * 100) } : {})))]),
     };
   };
 
@@ -133,7 +142,7 @@ export function createDashboard({ token: tokenNow, may, go, refresh }) {
     const queues = [
       ['safety', 'SOS alerts', alerts.map(alertRow)],
       ['safety', 'Trip reports', d.disputes.map(disputeRow)],
-      ['safety', 'Payments and deposits to decide', d.disagreements.map(disagreementRow)],
+      ['safety', 'Disagreements to decide', d.disagreements.map(disagreementRow)],
       ['safety', 'Support requests', d.tickets.filter((t) => t.status === 'OPEN').map(ticketRow)],
       ['verify', 'Documents to review', d.documents.map(documentRow)],
       ['verify', 'Companies to verify', d.companies.map(companyRow)],

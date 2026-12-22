@@ -21,24 +21,36 @@ export async function managedRoutes({ req, path, body, managed, vendors, settlin
     if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)$/))) return body.end === true ? managed.end(m[1], body) : managed.decide(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)\/payout$/))) return managed.payOwner(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/agreements\/([\w-]+)\/receipt$/))) return managed.receiveFromOwner(m[1], body);
-    if ((m = match('POST', /^\/v1\/admin\/fleet\/cars\/([\w-]+)\/(handover|assign|cover|claim|job)$/))) {
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/cars\/([\w-]+)\/(handover|assign|cover|claim|job|plan|papers|road)$/))) {
       const [, id, action] = m;
       if (action === 'handover') return managed.handover(id, body);
       if (action === 'assign') return managed.assign(id, body);
       if (action === 'cover') return managed.requestCover(id, body);
       if (action === 'claim') return managed.fileClaim(id, body);
+      if (action === 'plan') return managed.setCarePlan(id, body);
+      if (action === 'papers') return managed.fleet.setCare(managed.running(id).companyId, id, { licence: body.licence, roadworthiness: body.roadworthiness });
+      if (action === 'road') return managed.setSafe(id, body);
       return managed.requestJob(id, body);
     }
     if ((m = match('POST', /^\/v1\/admin\/fleet\/jobs\/([\w-]+)$/))) return managed.decideJob(m[1], body);
-    if ((m = match('POST', /^\/v1\/admin\/fleet\/reports\/([\w-]+)$/))) return managed.closeReport(m[1]);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/jobs\/([\w-]+)\/charge$/))) return managed.chargeJob(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/policies\/([\w-]+)$/))) return managed.decideCover(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/claims\/([\w-]+)$/))) return managed.decideClaim(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/claims\/([\w-]+)\/write-off$/))) return managed.writeOff(m[1], body).claim;
+    if (route === 'POST /v1/admin/fleet/settings') return managed.setLimit(body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/reports\/([\w-]+)$/))) return managed.answerReport(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/bills\/([\w-]+)\/pay$/))) return managed.payBill(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/companies\/([\w-]+)\/plans$/))) return managed.addPlan(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/applications\/([\w-]+)$/))) return managed.application(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? managed.refuseDriverPayment(m[1], body) : managed.driverPayment(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/end$/))) return managed.endContract(m[1], body);
+    // Money outside the rent: what a driver was charged, or their share of a written-off car.
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/charges\/([\w-]+)\/paid$/))) return managed.fleet.payCharge(managed.contract(m[1]).id, m[2], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/loss\/paid$/))) return managed.payLoss(m[1], body);
     // Cars we run: our team stands where the company would.
-    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/(handover|deposit)$/))) {
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/(handover|deposit|transfer)$/))) {
       const { companyId } = managed.contract(m[1]);
+      if (m[2] === 'transfer') return settling.handPapers(companyId, m[1], body);
       return m[2] === 'handover' ? settling.record(companyId, m[1], body) : settling.settleDeposit(companyId, m[1], body);
     }
     throw new AppError(404, 'not_found', 'Not found');
@@ -75,9 +87,7 @@ export async function managedRoutes({ req, path, body, managed, vendors, settlin
     return { token: tokenFor('vendor', `${vendor.id}~${vendor.keyVersion}`) };
   }
   if (path.startsWith('/v1/service/')) {
-    const [id, version] = session(req, 'vendor').id.split('~');
-    // A new key ends every earlier sign-in.
-    if (String(managed.vendor(id).keyVersion) !== version) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
+    const { id } = managed.signedIn(session(req, 'vendor').id);
     if (route === 'GET /v1/service/overview') return { ...managed.portal(id), ...vendors.own(id), cars: managed.portal(id).cars };
     if (route === 'POST /v1/service/profile') return vendors.ownProfile(id, body);
     if ((m = match('POST', /^\/v1\/service\/policies\/([\w-]+)$/))) return managed.answerCover(id, m[1], body);

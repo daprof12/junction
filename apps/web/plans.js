@@ -38,15 +38,25 @@ export const bar = (value, max, label) => {
 };
 
 // How the driver's own plan is going: what is owed now, what comes next and, when buying, what is left.
+// A page a driver can print or save: everything they paid for the car.
+export function paidProof(box, s, name) {
+  const done = s.transfer?.startedAt ?? s.endedAt;
+  box.push('Proof of payment', el('section', { className: 'proof' }, h2('Paid in full'), p(`${name} has paid the full price of ${s.plate} to ${s.companyName}.`),
+    row('Car', s.plate), row('Buyer', name), row('Seller', s.companyName), row('Full price', naira(s.terms.totalKobo)), row('Paid', naira(s.paidKobo)), row('First day', day(s.startedAt)), row('Paid in full', day(done)), row('Contract', s.contractId.slice(0, 8).toUpperCase()),
+    s.transfer?.doneAt ? row('Papers signed for', day(s.transfer.doneAt)) : null, p('Made from the payments recorded in Junction. It does not replace the signed change of ownership.', 'muted')),
+  el('button', { type: 'button', className: 'primary', textContent: 'Print or save', onclick: () => window.print() }));
+}
+
 export function planCard(s, ...more) {
   const t = s.terms;
   const buying = t.type === 'drive_to_own';
   const late = s.arrearsKobo > 0;
   const next = s.nextDueAt ? row(`Next ${naira(t.periodKobo)} is due`, day(s.nextDueAt)) : null;
   const pays = ['rent_to_drive', 'drive_to_own'].includes(t.type);
-  return card(el('div', { className: 'itemhead' }, h2(pays ? 'My car plan' : 'My work plan'), el('span', { className: `badge ${pays && late ? 'pending' : 'approved'}`, textContent: s.status !== 'ACTIVE' ? s.status.toLowerCase() : pays && late ? 'Payment due' : 'Up to date' })),
+  const [state, tone] = s.loss ? ['Written off', 'bad'] : s.status === 'COMPLETED' ? ['Paid off', 'approved'] : s.status !== 'ACTIVE' ? ['Ended', ''] : s.paused ? ['Paused', 'pending'] : pays && late ? ['Payment due', 'pending'] : ['Up to date', 'approved'];
+  return card(el('div', { className: 'itemhead' }, h2(pays ? 'My car plan' : 'My work plan'), el('span', { className: `badge ${tone}`, textContent: state })),
     p(`${PLAN_NAMES[t.type]} · ${s.companyName} · ${s.plate}`, 'muted'),
     ...(buying ? [bar(s.paidKobo, t.totalKobo, 'Paid towards owning the car'),
       el('p', { className: 'under' }, el('span', { textContent: `${naira(s.paidKobo)} paid` }), el('span', { textContent: s.toOwnKobo ? `${naira(s.toOwnKobo)} left` : 'The car is yours' }))] : []),
-    pays || late ? row('To pay the company now', naira(s.arrearsKobo)) : null, next, ...more);
+    s.status !== 'COMPLETED' && (pays || late) ? row('To pay the company now', naira(s.arrearsKobo)) : null, s.paused ? p('The car is off the road, so nothing new is added until it is back.', 'warn') : next, s.pausedDays ? row('Days not charged', String(s.pausedDays)) : null, ...more);
 }

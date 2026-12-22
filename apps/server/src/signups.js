@@ -39,7 +39,7 @@ export function createSignUps({ platform, fleet, documents, requireDocuments, ac
       return weDecideFor(application.companyId) ? { stage: 'company', by: 'junction', note: 'Approve them and give a car under Managed fleet' }
         : { stage: 'company', by: 'company', note: `${companyName(application.companyId)} decides and hands over the car` };
     }
-    if (d.hasVehicle) return contract?.status === 'COMPLETED' ? { stage: 'owner', by: '', note: 'Paid in full. The car is theirs.' } : waiting ? { stage: 'papers', by: waiting.by, note: waiting.labels.join(', ') } : { stage: 'driving', by: '', note: '' };
+    if (d.hasVehicle) return contract?.status === 'COMPLETED' ? (fleet.passing(contract) ? { stage: 'owner', by: weDecideFor(contract.companyId) ? 'junction' : 'company', note: 'Paid in full. The papers are still to be handed over.' } : { stage: 'owner', by: '', note: 'Paid in full. The car is theirs.' }) : waiting ? { stage: 'papers', by: waiting.by, note: waiting.labels.join(', ') } : { stage: 'driving', by: '', note: '' };
     const why = contract ? 'Their last agreement ended' : application?.status === 'DECLINED' ? `${companyName(application.companyId)} declined them` : application?.status === 'EXPIRED' ? `${companyName(application.companyId)} did not answer in time` : application?.status === 'WITHDRAWN' ? 'Their application was closed' : 'Has no car yet';
     return { stage: 'match', by: 'junction', note: `${why}. Offer them a car.` };
   }

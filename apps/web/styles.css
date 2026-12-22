@@ -919,3 +919,20 @@ label.choice a { width: max-content; font-size: 13.5px; }
 
 /* on a phone the note goes to the top, clear of the buttons at the bottom */
 @media (max-width: 640px) { body.desk .toast { inset: 12px auto auto 50%; } }
+
+/* ---------- Ownership papers and proof of payment ---------- */
+.papers { margin: 8px 0; padding: 0; list-style: none; }
+.papers li { display: flex; align-items: flex-start; gap: 10px; padding: 6px 0; color: var(--muted); }
+.papers li.done { color: var(--text); }
+.papers svg { flex: none; width: 20px; height: 20px; }
+.papers .done svg { color: var(--c1); }
+.proof { padding: 16px; border: 1px solid var(--line); border-radius: var(--r-m); }
+@media print {
+  body:has(.proof) > :not(dialog) { display: none; }
+  dialog.modal:has(.proof) { position: static; width: auto; max-width: none; max-height: none; border: 0; box-shadow: none; }
+  dialog.modal:has(.proof) :is(.head, button) { display: none; }
+}
+/* one line of a workshop price */
+.priceline { display: grid; grid-template-columns: 1fr 1fr 40px; gap: 8px; margin: 0 0 12px; align-items: center; }
+.priceline > * { margin: 0; min-width: 0; }
+.priceline > input:first-child { grid-column: 1 / -1; }

@@ -10,9 +10,10 @@ import { signUpForm } from '/signup.js';
 import { accountPage, bottomNav, ratingCard, signInCard, walletPage } from '/account.js';
 import { tripsPage } from '/trips.js';
 import { earningsPage } from '/earnings.js';
-import { agreedText, agreeTo, loadTerms, planCard, termsLink } from '/plans.js';
+import { agreedText, agreeTo, loadTerms, paidProof, planCard, termsLink } from '/plans.js';
+import { driverCar } from '/care.js';
 import { cameBack } from '/wallet.js';
-import { ANSWER_DAYS, SIDES, askForm, canAsk, depositCard, disagreementCard, recordCard, signForm } from '/handover.js';
+import { ANSWER_DAYS, SIDES, askForm, canAsk, chargeCards, depositCard, disagreementCard, lossCard, recordCard, signForm, takeForm, transferCard } from '/handover.js';
 import { checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, WAYS, helpMenu, openSupport } from '/widgets.js';
 import { documentNotices, headerTools, openConversation, pushOff, supportNotices } from '/messaging.js';
 
@@ -256,11 +257,16 @@ function notices(s) {
   if (s.driver.rejection) add(`rejected:${s.driver.rejection}`, 'alert', 'Your account was not approved', s.driver.rejection, account);
   list.push(...documentNotices(extra.docs, account, !next), ...supportNotices(extra.tickets, (t) => (t.direct ? talkToCompany(t) : openSupport(() => token))));
   if (s.needsContact) add('contact', 'phone', 'Add an emergency contact', 'Someone our safety team can call if there is an SOS', () => driverContact(token, refresh).catch((e) => ($('error').textContent = e.message)));
-  if (extra.car?.service?.overdue) add(`service:${extra.car.plate}:${extra.car.service.dueAt}`, 'car', 'Your car is due for service', 'Our team will book it', () => rows.car.click());
+  const mine = extra.car && !extra.car.runBy ? extra.car : null;
+  if (mine?.stopped) add(`stopped:${mine.plate}:${mine.stopped.kind}`, 'wrench', `Do not drive ${mine.plate} now`, mine.stopped.why ? `The reason: ${mine.stopped.why}` : mine.stopped.text, () => rows.car.click());
+  if (mine?.job?.status === 'APPROVED') add(`visit:${mine.plate}:${mine.job.visitAt}`, 'wrench', `Workshop on ${shortDay(mine.job.visitAt)}`, `Take ${mine.plate} to ${mine.job.workshop}`, () => rows.car.click());
   if (extra.car?.offRoad) add(`offroad:${extra.car.offRoad.at}`, 'wrench', `${extra.car.plate} is off the road`, extra.car.offRoad.reason, () => rows.car.click());
   for (const c of extra.work) {
     const plan = () => rows.plan.click();
     for (const side of ['given', 'returned']) if (c[side] && !c[side].answer) add(`sign:${c.contractId}:${side}:${c[side].version ?? 1}`, 'car', `Check how ${c.plate} was recorded`, side === 'given' ? 'When you got the car. Sign it or say what is wrong' : 'When you returned the car. Sign it or say what is wrong', plan);
+    if (c.transfer?.state === 'check') add(`papers:${c.contractId}:${c.transfer.handedAt}`, 'doc', `Check the papers of ${c.plate}`, 'Sign for them, or say what is missing', plan);
+    else if (c.transfer && !c.loss && c.transfer.state !== 'done') add(`papers:${c.contractId}:${c.transfer.late}`, 'car', c.transfer.late ? `The papers of ${c.plate} are late` : `${c.plate} is paid for`, c.transfer.late ? 'You can ask our team to step in' : `The papers must reach you by ${shortDay(c.transfer.dueAt)}`, plan);
+    for (const x of c.charges.filter((y) => !y.paidAt && !y.cancelledAt)) add(`charge:${x.id}`, 'Wallet', `${naira(x.amountKobo)} to pay`, `${x.what}. See why`, plan);
     for (const x of canAsk.refused(c)) add(`refused:${c.contractId}:${x.ref}`, 'Wallet', `${naira(x.amountKobo)} was not received`, `${x.reason}. If you did pay, ask us to look`, plan);
   }
   if (s.unrated && s.unrated.id !== skipped) add(`rate:${s.unrated.id}`, 'Account', 'Rate your passenger', `Trip to ${s.unrated.to}`, home);
@@ -270,6 +276,8 @@ function notices(s) {
   }
   return list;
 }
+
+const shortDay = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', day: 'numeric', month: 'short' });
 
 // These change rarely, so they are not asked for every second. One failing leaves the others.
 async function loadExtra() {
@@ -297,9 +305,9 @@ function talkToCompany(t) {
 function contractActions(s, again) {
   const post = (path, body) => api(path, { method: 'POST', token, body });
   const pays = s.terms.type !== 'salary' && s.status !== 'COMPLETED';
-  const paid = () => {
+  const paid = (kobo = s.arrearsKobo || s.terms.periodKobo || 0) => {
     const box = modal('I have paid', again);
-    const amount = el('input', { type: 'number', min: 0, inputMode: 'numeric', value: (s.arrearsKobo || s.terms.periodKobo || 0) / 100 || '' });
+    const amount = el('input', { type: 'number', min: 0, inputMode: 'numeric', value: kobo / 100 || '' });
     const ref = el('input', { maxLength: 40 });
     box.show('I have paid', p(`Tell ${s.managed ? 'our fleet team' : s.companyName} about money you already sent. It counts once they confirm it.`, 'muted'),
       ...field('paidhow', 'Amount in naira', amount), ...field('paidref', 'Bank or transfer reference', ref),
@@ -331,12 +339,17 @@ function contractActions(s, again) {
     ...s.said.map((x) => el('div', {}, row(`You said you paid · ${x.ref}`, `${naira(x.amountKobo)}, waiting`), silent.includes(x) ? p(`${team} has not answered for ${ANSWER_DAYS} days.`, 'muted') : null, silent.includes(x) ? ask({ kind: 'payment', ref: x.ref }) : null)),
     ...canAsk.refused(s).map((x) => el('section', { className: 'record' }, el('div', { className: 'itemhead' }, el('strong', { textContent: `${naira(x.amountKobo)} · ${x.ref}` }), el('span', { className: 'badge bad', textContent: 'Not received' })),
       p(`${team} said: ${x.reason}`), ask({ kind: 'payment', ref: x.ref }))),
+    transferCard(token, s, true, s.transfer?.state === 'check' ? button('Check and sign', () => open('Your papers', (box, done) => takeForm(box, token, s, myName, done)), 'compact primary') : null, canAsk.papers(s) ? ask({ kind: 'papers' }) : null),
+    s.status === 'COMPLETED' ? button('Proof of payment', () => { const box = modal('Proof of payment', again); paidProof(box, s, myName); }) : null,
+    lossCard(s, canAsk.loss(s) ? ask({ kind: 'loss' }) : null),
+    ...chargeCards(s, (x) => (canAsk.charge(s, x.id) ? ask({ kind: 'charge', ref: x.id }) : null)),
     ...s.asked.toReversed().map((x) => disagreementCard(token, x)),
     depositCard(s, canAsk.deposit(s) ? ask({ kind: 'deposit' }) : null),
     s.notice ? p(`You asked to stop: ${s.notice.reason}. Arrange a time to hand the car back.`, 'warn') : null,
     s.returned ? sign('returned') : null, s.given ? sign('given') : null,
-    pays && (active || s.arrearsKobo) ? button('I have paid', paid, 'primary') : null,
-    active && s.companyPhone ? el('a', { className: 'button', href: `tel:${s.companyPhone}`, textContent: `Call ${s.companyName}` }) : null,
+    pays && (active || s.arrearsKobo) ? button('I have paid', () => paid(), 'primary') : null,
+    active && s.toOwnKobo && s.toOwnKobo > (s.arrearsKobo || s.terms.periodKobo) ? button(`Pay it off early: ${naira(s.toOwnKobo)}`, () => paid(s.toOwnKobo)) : null,
+    s.companyPhone ? el('a', { className: 'button', href: `tel:${s.companyPhone}`, textContent: `Call ${s.companyName}` }) : null,
     active ? (s.notice ? button('I changed my mind, keep driving', async () => { await post('/v1/drivers/me/notice', { cancel: true }); await again(); }) : button('Ask to stop driving this car', stop, 'link')) : null];
 }
 
@@ -345,7 +358,7 @@ async function loadWork(box) {
   const date = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium' });
   const salary = (s) => s.terms.type === 'salary';
   const statements = work.contracts.sort((a, b) => b.startedAt - a.startedAt).map((s) => el('div', {}, planCard(s,
-    row(salary(s) ? 'Salary paid to you' : 'Charged so far', naira(salary(s) ? s.paidKobo : s.chargedKobo)), salary(s) ? null : row('Paid so far', naira(s.paidKobo)), row('Started', date(s.startedAt)), s.endedAt ? row('Ended', date(s.endedAt)) : null, ...contractActions(s, () => {
+    s.status === 'COMPLETED' ? null : row(salary(s) ? 'Salary paid to you' : 'Charged so far', naira(salary(s) ? s.paidKobo : s.chargedKobo)), salary(s) || s.status === 'COMPLETED' ? null : row('Paid so far', naira(s.paidKobo)), row('Started', date(s.startedAt)), s.endedAt ? row(s.status === 'COMPLETED' ? 'Paid in full' : 'Ended', date(s.endedAt)) : null, ...contractActions(s, () => {
       // A pop-up takes the place of this one, so the page is opened again behind it.
       loadExtra();
       rows.plan.click();
@@ -448,28 +461,17 @@ function ownerCar(car, reports, section, box) {
     ...reports.map((r) => el('div', {}, row(`${day(r.at)} · ${r.note}`, r.status === 'NEW' ? 'Sent' : 'Handled'), r.answer ? p(`${car.runBy}: ${r.answer}`, 'muted') : null))].filter(Boolean));
 }
 
-// For drivers of someone else's car: its papers, and telling whoever looks after it that something is wrong.
+// For drivers of someone else's car: its papers, its care, and telling whoever looks after it that something is wrong.
 async function loadCar(section, box) {
   const { car, reports } = await api('/v1/drivers/me/car', { token });
   section.hidden = !car;
   if (!car) return;
-  const day = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos' });
   if (car.runBy) return ownerCar(car, reports, section, box);
-  const type = options([['odometer', 'Update the odometer only'], ['fault', 'Report a fault'], ['accident', 'Report an accident']]);
-  const reading = el('input', { type: 'number', min: car.odometerKm, value: car.odometerKm });
-  const note = el('input', { maxLength: 500 });
-  box.replaceChildren(
-    row('Car', `${car.plate} · ${car.model}`), row('Insurance', car.insuredUntil ? `until ${day(car.insuredUntil)} · ${car.policyNo}` : 'not in force yet'),
-    row('Next service', `${car.service.dueKm.toLocaleString('en-NG')} km or ${day(car.service.dueAt)}`),
-    ...(car.service.overdue ? [p('Service is due. Our team will book it.', 'warn')] : []),
-    ...(car.jobStatus ? [row(car.workshop, car.jobStatus.toLowerCase().replaceAll('_', ' '))] : []),
-    ...field('rtype', 'Tell the fleet team', type), ...field('rodo', 'Odometer now (km)', reading), ...field('rnote', 'What is wrong', note),
-    button('Send', async () => {
-      await api('/v1/drivers/me/car/report', { method: 'POST', token, body: { type: type.value, odometerKm: Number(reading.value), note: note.value } });
-      await loadCar(section, box);
-    }, 'primary'),
-    p('If anyone is hurt or in danger, call 112 first.', 'muted'),
-    ...reports.map((r) => row(`${day(r.at)} · ${r.type}: ${r.note}`, r.status === 'NEW' ? 'sent' : 'handled')));
+  // A form takes the place of this pop-up, so the page is opened again behind it.
+  box.replaceChildren(...driverCar(token, car, reports, () => {
+    loadExtra();
+    rows.car.click();
+  }));
 }
 
 function panels() {
@@ -485,13 +487,19 @@ function panels() {
     load(box).catch((e) => ($('error').textContent = e.message));
     return box;
   };
-  const car = screenRow({ icon: 'car', label: 'My car', hint: 'Papers, service and reporting a problem', build: screen((box) => loadCar(car, box)) });
+  const car = screenRow({ icon: 'car', label: 'My car', hint: 'Insurance, service, faults and accidents', build: screen((box) => loadCar(car, box)) });
   car.hidden = true;
   loadCar(car, el('div')).catch(() => {});
   rows.car = car;
   rows.bonus = screenRow({ icon: 'Wallet', label: 'Bonuses and campaigns', hint: 'Extra money you can earn', build: screen(loadBonuses) });
   rows.plan = screenRow({ icon: 'doc', label: 'My car plan', hint: 'Company cars on offer, your payments and terms', build: screen(loadWork) });
   $('extra').replaceChildren(menu('More', car, rows.bonus, rows.plan));
+  // A tapped notification says which page it is about: /driver#car, or a message when the app is already open.
+  const goTo = (place) => ['car', 'plan'].includes(place) && rows[place].click();
+  navigator.serviceWorker?.addEventListener('message', (e) => goTo(e.data?.place));
+  navigator.serviceWorker?.startMessages?.();
+  goTo(location.hash.slice(1));
+  if (location.hash) history.replaceState(null, '', location.pathname);
 }
 
 async function refresh() {

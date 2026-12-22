@@ -19,6 +19,11 @@ const UNCHECKED_CARS = 20;
 // Papers an owner keeps an eye on, and what each is called.
 export const CARE = { insurance: 'Insurance', roadworthiness: 'Roadworthiness', licence: 'Vehicle licence', service: 'Next service' };
 const CARE_WARN_MS = 30 * 86_400_000;
+// What a driver who has paid for a car must be given, and how long the seller has to do it.
+export const TRANSFER_ITEMS = {
+  papers: 'Original proof of ownership, licence and roadworthiness', change: 'Signed change of ownership', keys: 'Every key, and the tracker taken off', insurance: 'Insurance moved to the driver, or ended',
+};
+const TRANSFER_MS = 14 * 86_400_000;
 const FAULTS = ['fault', 'accident'];
 const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
 const MAX_COMMISSION_BPS = 4000;
@@ -403,6 +408,13 @@ export class Fleet {
       } else if (a.answerBy <= now) this.expire(a);
       else if (a.answerBy - now <= REMIND_MS && !a.remindedAt) this.remind(a);
     }
+    for (const c of this.contracts.values()) {
+      if (c.status !== 'COMPLETED') continue;
+      if (!c.transfer) this.startTransfer(c); // paid off before the handover of papers was recorded here
+      const x = c.transfer;
+      if (x.doneAt || (x.handedAt && !x.answer)) continue;
+      if (x.dueAt <= now) { if (!x.lateAt) this.lateTransfer(c); } else if (x.dueAt - now <= 3 * 86_400_000 && !x.remindedAt) this.remindTransfer(c);
+    }
   }
 
   expire(application) {
@@ -494,7 +506,7 @@ export class Fleet {
   // Who the driver calls about the car. Private owners are reached through Junction.
   #phoneFor(contract) {
     const c = this.company(contract.companyId);
-    return contract.status === 'ACTIVE' && c.type !== 'private_owner' && !this.vehicles.get(contract.vehicleId).managed ? c.phone : null;
+    return (contract.status === 'ACTIVE' || this.passing(contract)) && c.type !== 'private_owner' && !this.vehicles.get(contract.vehicleId).managed ? c.phone : null;
   }
 
   // A deposit is held apart from what the driver owes, except in drive to own, where it is part of the price.
@@ -517,11 +529,26 @@ export class Fleet {
     return done ? [...(done.rentKobo ? [{ at: done.at, kobo: done.rentKobo }] : []), ...done.returns.map(({ at, kobo }) => ({ at, kobo }))] : [];
   }
 
+  // Time a driver could use the car. While our team keeps it off the road the clock stands still, so no rent
+  // falls due and the next date moves on.
+  #used(contract, at) {
+    const stopped = (contract.pauses ?? []).reduce((n, x) => n + Math.max(0, Math.min(at, x.to ?? at) - Math.min(at, x.from)), 0);
+    return at - contract.startedAt - stopped;
+  }
+
+  #transferView(contract) {
+    const x = contract.transfer;
+    if (!x) return null;
+    const state = x.doneAt ? 'done' : x.answer?.agreed === false ? 'missing' : x.handedAt ? 'check' : 'preparing';
+    return { ...x, state, late: state !== 'done' && state !== 'check' && this.now() > x.dueAt, items: Object.entries(TRANSFER_ITEMS).map(([key, label]) => ({ key, label, given: x.given.includes(key) })) };
+  }
+
   // What the driver owes (or, for salary, has been paid) as of now.
   statement(contract) {
     const t = contract.terms;
     const until = contract.endedAt ?? this.now();
-    const periods = t.period ? Math.floor((until - contract.startedAt) / PERIOD_MS[t.period]) + 1 : 0;
+    const used = this.#used(contract, until);
+    const periods = t.period ? Math.floor(used / PERIOD_MS[t.period]) + 1 : 0;
     let chargedKobo = contract.commissionKobo + (t.type === 'salary' ? 0 : t.depositKobo);
     if (t.type === 'rent_to_drive') chargedKobo = t.depositKobo + periods * t.periodKobo;
     if (t.type === 'drive_to_own') chargedKobo = Math.min(t.totalKobo, t.depositKobo + periods * t.periodKobo);
@@ -529,7 +556,7 @@ export class Fleet {
     return {
       contractId: contract.id, status: contract.status, terms: t, agreed: contract.agreed ?? null, startedAt: contract.startedAt, endedAt: contract.endedAt,
       // When the next rent or instalment falls due.
-      nextDueAt: contract.status === 'ACTIVE' && t.period && !(t.type === 'drive_to_own' && chargedKobo >= t.totalKobo) ? contract.startedAt + periods * PERIOD_MS[t.period] : null,
+      nextDueAt: contract.status === 'ACTIVE' && t.period && !(t.type === 'drive_to_own' && chargedKobo >= t.totalKobo) ? until + periods * PERIOD_MS[t.period] - used : null,
       plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name, companyPhone: this.#phoneFor(contract), notice: contract.notice ?? null,
       given: contract.given ?? null, returned: contract.returned ?? null, said: contract.said ?? [], refused: contract.refused ?? [],
       deposit: this.depositOf(contract), asked: [...this.disagreements.values()].filter((x) => x.contractId === contract.id),
@@ -537,6 +564,8 @@ export class Fleet {
       arrearsKobo: salary ? 0 : Math.max(0, chargedKobo - contract.paidKobo),
       toOwnKobo: t.type === 'drive_to_own' ? Math.max(0, t.totalKobo - contract.paidKobo) : null,
       payments: contract.payments.slice(-20),
+      charges: contract.charges ?? [], loss: contract.loss ?? null, transfer: this.#transferView(contract),
+      paused: contract.status === 'ACTIVE' && contract.pauses?.at(-1)?.to === null ? contract.pauses.at(-1) : null, pausedDays: Math.floor((until - contract.startedAt - used) / 86_400_000),
     };
   }
 
@@ -550,7 +579,7 @@ export class Fleet {
     if (!['rent_to_drive', 'drive_to_own'].includes(t.type)) return 0;
     const last = Math.min(to, c.endedAt ?? Infinity);
     // How many payments had fallen due by a moment; the first is due at the start.
-    const by = (at) => (at < c.startedAt ? 0 : Math.floor((at - c.startedAt) / PERIOD_MS[t.period]) + 1);
+    const by = (at) => (at < c.startedAt ? 0 : Math.floor(this.#used(c, at) / PERIOD_MS[t.period]) + 1);
     const charged = (n) => (t.type === 'drive_to_own' ? Math.min(t.totalKobo - t.depositKobo, n * t.periodKobo) : n * t.periodKobo);
     return last >= from ? charged(by(last)) - charged(by(from - 1)) : 0;
   }
@@ -580,8 +609,51 @@ export class Fleet {
       this.vehicles.get(contract.vehicleId).status = 'OWNED_BY_DRIVER';
       // The car and its driver are independent from now on.
       this.platform.driver(contract.driverId).partnerId = null;
+      this.startTransfer(contract);
     }
     return this.statement(contract);
+  }
+
+  // ---- paid in full: the papers follow the car ----
+  startTransfer(contract) {
+    contract.transfer = { startedAt: this.now(), dueAt: this.now() + TRANSFER_MS, given: [], note: '', handedAt: null, photos: [], answer: null, doneAt: null };
+    this.onOwned?.(contract);
+    return contract;
+  }
+
+  // Paid for, but the driver has not yet signed that they have everything.
+  passing(contract) {
+    return contract.status === 'COMPLETED' && !!contract.transfer && !contract.transfer.doneAt;
+  }
+
+  remindTransfer(contract) {
+    contract.transfer.remindedAt = this.now();
+    return contract;
+  }
+
+  lateTransfer(contract) {
+    contract.transfer.lateAt = this.now();
+    return contract;
+  }
+
+  // Money a driver owes besides rent. It is kept apart, so it never counts towards owning the car.
+  addCharge(contract, { amountKobo, what, reason, sourceId, agreementId = null }) {
+    const charge = { id: randomUUID(), amountKobo, what, reason, sourceId, agreementId, at: this.now(), paidAt: null, ref: '', cancelledAt: null };
+    (contract.charges ??= []).push(charge);
+    return charge;
+  }
+
+  payCharge(contractId, chargeId, { ref }) {
+    const contract = find(this.contracts, contractId, 'Contract');
+    const charge = contract.charges?.find((x) => x.id === chargeId);
+    if (!charge) throw new AppError(404, 'not_found', 'Charge not found');
+    if (charge.paidAt || charge.cancelledAt) throw new AppError(409, 'bad_state', 'This charge is already closed');
+    Object.assign(charge, { ref: text(ref, 'Payment reference', 40), paidAt: this.now() });
+    return this.statement(contract);
+  }
+
+  chargesPaid(agreementId, from = 0, to = Infinity) {
+    return [...this.contracts.values()].flatMap((c) => c.charges ?? []).filter((x) => x.agreementId === agreementId && x.paidAt && x.paidAt >= from && x.paidAt <= to).reduce((n, x) => n + x.amountKobo, 0);
   }
 
   // A driver says money is on its way or already sent. Nothing changes until the company confirms it.
@@ -672,7 +744,8 @@ export class Fleet {
     }
     // A driver's movements and phone are the company's business only while they hold its car.
     const now = (c) => {
-      if (c.status !== 'ACTIVE') return { online: false, onTrip: false, area: '', phone: null, blocked: false };
+      // Once the car is paid off they only need to meet for the papers.
+      if (c.status !== 'ACTIVE') return { online: false, onTrip: false, area: '', phone: this.passing(c) ? this.phoneOf?.(c.driverId) ?? null : null, blocked: false };
       const d = this.platform.driver(c.driverId);
       return { online: d.online, onTrip: !!d.lock, area: d.online ? this.areaOf?.(d.location) ?? '' : '', phone: this.phoneOf?.(d.id) ?? null, blocked: !d.verified || !!this.platform.blocker?.(d) };
     };
@@ -711,8 +784,8 @@ export class Fleet {
 
   // A company writes to a driver who holds its car. The driver answers in the same place.
   messageDriver(companyId, driverId, { message }) {
-    const contract = this.activeContract(driverId);
-    if (contract?.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not one of your drivers');
+    const contract = [...this.contracts.values()].find((c) => c.driverId === driverId && c.companyId === companyId && (c.status === 'ACTIVE' || this.passing(c)));
+    if (!contract) throw new AppError(403, 'not_yours', 'Not one of your drivers');
     const said = { from: 'company', text: text(message, 'Message', 1000), at: this.now() };
     const open = [...this.tickets.values()].find((t) => t.direct && t.companyId === companyId && t.userId === driverId && t.status === 'OPEN');
     if (open) {

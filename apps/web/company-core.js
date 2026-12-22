@@ -88,9 +88,11 @@ export function todoList(steps, act) {
 // ---- cars and drivers, looked up the same way everywhere ----
 export const liveCars = (d) => d.vehicles.filter((v) => ['AVAILABLE', 'ASSIGNED'].includes(v.status));
 export const driverOf = (d, v) => d.drivers.find((x) => x.contract.status === 'ACTIVE' && x.contract.plate === v.plate);
+// Paid off, but the papers are not all signed for yet.
+export const passing = (x) => x.contract.status === 'COMPLETED' && !!x.contract.transfer && x.contract.transfer.state !== 'done' && !x.contract.loss;
 export const activeDrivers = (d) => d.drivers.filter((x) => x.contract.status === 'ACTIVE');
 // Our team runs these cars, so the owner watches and does not act.
 export const runByUs = (d, x) => !!d.vehicles.find((v) => v.plate === x.contract.plate)?.managed;
 // The first payment falls due when the car is collected, so on day one it is due and not late.
 export const justStarted = (x) => Date.now() - x.contract.startedAt < 24 * 3600_000;
-export const nowDoing = (x) => (x.contract.status !== 'ACTIVE' ? 'Contract over' : x.onTrip ? `On a trip${x.area ? ` near ${x.area}` : ''}` : x.online ? `Waiting for trips${x.area ? ` near ${x.area}` : ''}` : x.blocked ? 'Cannot take trips now' : 'Offline');
+export const nowDoing = (x) => (passing(x) ? 'Owns the car now' : x.contract.status !== 'ACTIVE' ? 'Contract over' : x.onTrip ? `On a trip${x.area ? ` near ${x.area}` : ''}` : x.online ? `Waiting for trips${x.area ? ` near ${x.area}` : ''}` : x.blocked ? 'Cannot take trips now' : 'Offline');

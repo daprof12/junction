@@ -67,7 +67,7 @@ const STATIC = {
   '/rider.js': ['rider.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],
   '/company': ['company.html', 'text/html'], '/admin': ['admin.html', 'text/html'],
   '/company.js': ['company.js', 'text/javascript'], '/admin.js': ['admin.js', 'text/javascript'],
-  '/widgets.js': ['widgets.js', 'text/javascript'], '/handover.js': ['handover.js', 'text/javascript'],
+  '/widgets.js': ['widgets.js', 'text/javascript'], '/care.js': ['care.js', 'text/javascript'], '/ops-care.js': ['ops-care.js', 'text/javascript'], '/handover.js': ['handover.js', 'text/javascript'],
   '/map.js': ['map.js', 'text/javascript'],
   '/car.js': ['car.js', 'text/javascript'],
   '/icons.js': ['icons.js', 'text/javascript'],
@@ -158,7 +158,7 @@ export function createApp({
     const s = staff.suspension('driver', d.id);
     return s ? `Your account is suspended: ${s.reason}. Contact support.` : unblocked?.(d);
   };
-  documents.fleetHolds = (driverId) => managed.isManagedDriver(driverId);
+  documents.fleetHolds = (driverId) => !!managed.papersFrom(driverId);
   documents.companyType = (id) => fleet.companies.get(id)?.type;
   platform.brandOf = (driver) => brandOf(driver, { platform, fleet, managed });
   managed.phoneOf = (driverId) => accounts.forSubject('driver', driverId)?.phone ?? null;
@@ -376,6 +376,14 @@ export function createApp({
       logStaff(req, path);
       return photo;
     }
+    // Photos of an accident, a fault or finished work, on a car our team runs.
+    if (req.method === 'POST' && (upload = path.match(/^\/v1\/(drivers\/me|admin\/fleet|service)\/(report|claim|job)s\/([\w-]+)\/photos$/))) {
+      const role = { 'drivers/me': 'driver', 'admin/fleet': 'admin', service: 'vendor' }[upload[1]];
+      const who = session(req, role);
+      const id = role === 'vendor' ? managed.signedIn(who.id).id : who.id;
+      const bytes = await readFileBody(req);
+      return managed.addPhoto(role, id, upload[2], upload[3], () => documents.saveCarMedia(`${role}:${id}`, bytes, { photosOnly: true }));
+    }
     if (path === '/v1/me/avatar') {
       const who = session(req, 'rider', 'driver', 'admin');
       if (req.method === 'POST') {
@@ -426,6 +434,7 @@ export function createApp({
     platform.tick();
     pool.tick();
     fleet.tick();
+    managed.tick();
 
     const trackCode = req.headers['x-track-code'];
     const together = await poolRoutes({ req, path, body, platform, pool, session, mac, safeEqual, trackCode });
@@ -582,6 +591,12 @@ export function createApp({
         res.writeHead(200, { ...HEADERS, 'content-type': photo.mime, 'content-disposition': 'attachment' });
         return res.end(documents.files.get(photo.id));
       }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/care-photos\/([\w-]+)$/))) {
+        const who = session(req, 'driver', 'company', 'vendor', 'admin');
+        const photo = managed.photo(who.role, who.role === 'vendor' ? managed.signedIn(who.id).id : who.id, m[1]);
+        res.writeHead(200, { ...HEADERS, 'content-type': photo.mime, 'content-disposition': 'attachment' });
+        return res.end(documents.files.get(photo.id));
+      }
       // A company's logo is public: it is painted on its cars on every rider's map.
       if (req.method === 'GET' && (m = path.match(/^\/v1\/brands\/([\w-]+)\/logo$/))) {
         const company = fleet.companies.get(m[1]);
@@ -687,6 +702,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     platform.tick();
     pool.tick();
     fleet.tick();
+    managed.tick();
     if (demo) runBots(platform, pool);
     hub.deliver().catch((e) => console.error(e));
     integrations.deliver().catch((e) => console.error(e));

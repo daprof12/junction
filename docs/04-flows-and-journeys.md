@@ -164,7 +164,7 @@ Built in the prototype:
 | Partner | Sign-in, setup steps, keys, drivers, statement and CSV, messages |
 | Managed fleet | Owner: request and statement. Operations: Fleet tab. Insurer and workshop desk. Driver: My car |
 
-Not built: splash and language, permissions, wallet, help articles, phone number change, notifications, payouts, driver "connected sources" and settings, company live map, charging view.
+Not built: splash and language, permissions, wallet, help articles, phone number change, payouts, driver "connected sources" and settings, company live map, charging view.
 
 ## Shared ride flow (implemented)
 
@@ -236,3 +236,21 @@ Driver says "I have paid" -> owner confirms -> counted
   refused, or 3 days of silence -> "Ask Junction to look" -> owner's side -> desk decides -> both told why
 Contract ends -> car recorded again -> deposit settled -> driver agrees, or asks Junction
 ```
+
+## Accident in a car we manage (implemented)
+
+1. The driver opens **My car → Report an accident**. The first screen is about people: stop, hazard lights, call 112.
+2. They add when, where, what happened, the other side, the police report and photos. If someone is hurt, they are told to go to the police within 24 hours.
+3. If the car is not safe, it is parked and the rent stops.
+4. The desk files the claim from the report. The insurer asks, inspects and makes an offer.
+5. If the car can be repaired, it goes to the workshop. If not, it is written off and the driver's share is explained.
+
+Every step reaches the driver as a message and an alert. The rules are in [11, section 20](11-fleet-platform.md).
+
+## Service visit for a car we manage (implemented)
+
+1. The car's plan says what is nearly due, from the odometer and the date.
+2. The visit is booked and the workshop gives a price. The desk approves it.
+3. The driver is told where and when, and reminded the day before.
+4. The workshop takes the car in, asks before doing extra work, and finishes with photos and an odometer reading.
+5. The desk checks the work, and the driver is told the car is ready.

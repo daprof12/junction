@@ -2,42 +2,18 @@
 // workshops, and what we owe each of them. It records money; it never moves it.
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AppError } from './domain.js';
+import { insurance, OPEN_CLAIM } from './insurance.js';
+import { maintenance, OPEN_JOB, OFF_ROAD_JOB } from './maintenance.js';
+import { DAY, amount, find, km, step, text } from './managed-core.js';
 
 export const SERVICES = ['recruitment', 'full'];
 const VENDOR_KINDS = ['insurer', 'workshop'];
-const DAY = 86_400_000;
 export const RULES = {
-  billDueDays: 14, renewWarnDays: 30, serviceEveryKm: 5000, serviceEveryDays: 180, maxFeeBps: 4000,
+  billDueDays: 14, renewWarnDays: 30, maxFeeBps: 4000,
 };
 const HANDOVER_CHECKS = ['papers', 'keys', 'condition', 'tools'];
-const OPEN_JOB = ['REQUESTED', 'QUOTED', 'APPROVED', 'IN_WORKSHOP', 'DONE'];
 
-const text = (value, name, max = 200, required = true) => {
-  const s = String(value ?? '').trim().slice(0, max);
-  if (required && !s) throw new AppError(400, 'missing_field', `${name} is required`);
-  return s;
-};
-const amount = (value, name, zero = false) => {
-  if (!Number.isSafeInteger(value) || value < (zero ? 0 : 1) || value > 10 ** 11) {
-    throw new AppError(400, 'bad_amount', `${name} must be a ${zero ? 'valid' : 'positive'} amount`);
-  }
-  return value;
-};
-const km = (value) => {
-  if (!Number.isInteger(value) || value < 0 || value > 2_000_000) throw new AppError(400, 'bad_odometer', 'Give the odometer reading in whole km');
-  return value;
-};
-const find = (map, id, what) => {
-  const item = map.get(id);
-  if (!item) throw new AppError(404, 'not_found', `${what} not found`);
-  return item;
-};
 const sha = (s) => createHash('sha256').update(s).digest();
-const step = (record, from, to, at, note = '') => {
-  if (!from.includes(record.status)) throw new AppError(409, 'bad_state', `This is ${record.status.toLowerCase().replaceAll('_', ' ')}, so that step is not possible`);
-  record.status = to;
-  record.history.push({ status: to, at, note });
-};
 
 export class Managed {
   constructor(platform, fleet) {
@@ -52,6 +28,8 @@ export class Managed {
     this.reports = new Map(); // from drivers
     this.payouts = new Map(); // what we have paid car owners
     this.receipts = new Map(); // what car owners have paid us
+    this.settings = { serviceLimitKobo: 0 };
+    fleet.onOwned = (contract) => this.passCover(contract);
     // A managed car must be road-ready before its driver can take work.
     const before = platform.blocker;
     platform.blocker = (d) => before?.(d) ?? this.#driverBlock(d);
@@ -62,7 +40,7 @@ export class Managed {
     });
   }
 
-  #log(by, action, kind, id, detail = '') {
+  log(by, action, kind, id, detail = '') {
     this.fleet.audit.push({ action, kind, id, reason: '', detail: `${detail}${detail ? ' · ' : ''}by ${by}`, at: this.now() });
   }
 
@@ -108,7 +86,7 @@ export class Managed {
         placementFeeKobo: a.service === 'recruitment' ? amount(placementFeeKobo, 'Fee per driver placed', true) : 0,
       });
     }
-    this.#log('operations', approve ? 'sent terms for' : 'declined', 'management request', a.companyId);
+    this.log('operations', approve ? 'sent terms for' : 'declined', 'management request', a.companyId);
     return a;
   }
 
@@ -124,14 +102,14 @@ export class Managed {
       if (offeredAt !== a.offeredAt) throw new AppError(409, 'terms_changed', 'The terms have changed. Read them again.');
       Object.assign(a, { status: 'ACTIVE', startedAt: this.now(), acceptedAt: this.now() });
     }
-    this.#log(name, accept ? 'accepted the terms of' : 'turned down', 'management request', companyId);
+    this.log(name, accept ? 'accepted the terms of' : 'turned down', 'management request', companyId);
     return a;
   }
 
   askToEnd(companyId, { reason }) {
     const a = this.#active(companyId);
     a.endAsked ??= { reason: text(reason, 'Reason'), at: this.now() };
-    this.#log(this.fleet.company(companyId).name, 'asked to end', 'management agreement', companyId, a.endAsked.reason);
+    this.log(this.fleet.company(companyId).name, 'asked to end', 'management agreement', companyId, a.endAsked.reason);
     return a;
   }
 
@@ -139,16 +117,21 @@ export class Managed {
     const a = find(this.agreements, id, 'Agreement');
     if (a.status !== 'ACTIVE') throw new AppError(409, 'bad_state', 'This agreement is not active');
     const why = text(reason, 'Reason');
-    const cars = this.#cars(a.companyId);
+    const cars = this.cars(a.companyId);
     if (cars.some((v) => this.openJob(v.id))) throw new AppError(409, 'open_jobs', 'Finish the workshop jobs first');
+    if (cars.some((v) => this.claimsOf(v.id).some((c) => OPEN_CLAIM.includes(c.status)))) throw new AppError(409, 'open_claims', 'Finish the insurance claims first');
     Object.assign(a, { status: 'ENDED', endedAt: this.now(), reason: why });
-    for (const v of cars) delete v.managed;
-    this.#log('operations', 'ended', 'management agreement', a.companyId, why);
+    for (const v of cars) {
+      const paused = this.contractOn(v.id)?.pauses?.at(-1);
+      if (paused && paused.to === null) paused.to = this.now();
+      delete v.managed;
+    }
+    this.log('operations', 'ended', 'management agreement', a.companyId, why);
     return a;
   }
 
   // ---- cars ----
-  #cars(companyId = null) {
+  cars(companyId = null) {
     return [...this.fleet.vehicles.values()].filter((v) => v.managed && (companyId === null || v.companyId === companyId));
   }
 
@@ -167,11 +150,11 @@ export class Managed {
     const reading = km(odometerKm);
     v.managed = {
       agreementId: a.id, at: this.now(), condition: text(condition, 'Condition notes', 500),
-      odometerKm: reading, servicedKm: reading, servicedAt: this.now(), insurerId: null, workshopId: null,
+      odometerKm: reading, servicedKm: reading, servicedAt: this.now(), readAt: this.now(), insurerId: null, workshopId: null,
     };
     // Kept after an agreement ends, so past statements still add up.
     v.handedOver = { ...v.handedOver, [a.id]: this.now() };
-    this.#log('operations', 'took over', 'car', v.id, v.plate);
+    this.log('operations', 'took over', 'car', v.id, v.plate);
     return v;
   }
 
@@ -185,7 +168,7 @@ export class Managed {
       if (key === 'workshopId' && this.openJob(v.id) && v.managed.workshopId !== id) throw new AppError(409, 'open_jobs', 'Finish the open workshop job first');
       v.managed[key] = id;
     }
-    this.#log('operations', 'assigned partners to', 'car', v.id, v.plate);
+    this.log('operations', 'assigned partners to', 'car', v.id, v.plate);
     return v;
   }
 
@@ -199,7 +182,7 @@ export class Managed {
       phone: text(phone, 'Phone', 20), active: true, portalHash: null, keyVersion: 0,
     };
     this.vendors.set(vendor.id, vendor);
-    this.#log('operations', 'added', kind, vendor.id, vendor.name);
+    this.log('operations', 'added', kind, vendor.id, vendor.name);
     return { id: vendor.id, ...this.issueKey(vendor.id) };
   }
 
@@ -212,7 +195,7 @@ export class Managed {
     const portalKey = randomBytes(18).toString('base64url');
     vendor.portalHash = sha(portalKey).toString('hex');
     vendor.keyVersion += 1;
-    this.#log('operations', 'issued a portal key to', vendor.kind, id, vendor.name);
+    this.log('operations', 'issued a portal key to', vendor.kind, id, vendor.name);
     return { portalKey };
   }
 
@@ -226,213 +209,248 @@ export class Managed {
     return vendor;
   }
 
-  // ---- insurance ----
-  policyFor(vehicleId) {
-    const all = [...this.policies.values()].filter((x) => x.vehicleId === vehicleId);
-    const live = all.filter((x) => x.status === 'ACTIVE' && x.startsAt <= this.now() && x.endsAt > this.now()).at(-1) ?? null;
-    return { live, pending: all.find((x) => x.status === 'REQUESTED') ?? null, last: all.at(-1) ?? null };
+  // A sign-in holds the partner's id and the version of its key. A new key ends every earlier sign-in.
+  signedIn(session) {
+    const [id, version] = session.split('~');
+    const vendor = this.vendor(id);
+    if (String(vendor.keyVersion) !== version || !vendor.active) throw new AppError(401, 'unauthorised', 'Sign in again with your new portal key');
+    return vendor;
   }
 
-  requestCover(vehicleId, { cover }) {
-    const v = this.car(vehicleId);
-    if (!v.managed.insurerId) throw new AppError(409, 'no_insurer', 'Assign an insurer to this car first');
-    if (!['comprehensive', 'third_party'].includes(cover)) throw new AppError(400, 'bad_cover', 'Choose the type of cover');
-    const { live, pending } = this.policyFor(v.id);
-    if (pending) throw new AppError(409, 'duplicate', 'A cover request is already waiting');
-    if (live && live.endsAt - this.now() > RULES.renewWarnDays * DAY) throw new AppError(409, 'covered', 'This car is covered. Renew in the last 30 days.');
-    const policy = {
-      id: randomUUID(), vehicleId: v.id, companyId: v.companyId, vendorId: v.managed.insurerId, cover, status: 'REQUESTED',
-      policyNo: '', premiumKobo: 0, startsAt: null, endsAt: null, history: [{ status: 'REQUESTED', at: this.now(), note: '' }],
-    };
-    this.policies.set(policy.id, policy);
-    this.#log('operations', 'asked for insurance cover for', 'car', v.id, v.plate);
-    return policy;
-  }
-
-  #mine(map, vendorId, id, kind, what) {
+  // ---- insurance and maintenance live in their own files ----
+  mine(map, vendorId, id, kind, what) {
     const vendor = this.vendor(vendorId);
     const item = find(map, id, what);
     if (vendor.kind !== kind || item.vendorId !== vendorId) throw new AppError(403, 'not_yours', 'Not assigned to you');
     return item;
   }
 
-  answerCover(vendorId, policyId, { accept, policyNo, premiumKobo, months = 12, note }) {
-    const policy = this.#mine(this.policies, vendorId, policyId, 'insurer', 'Cover request');
-    if (!accept) {
-      step(policy, ['REQUESTED'], 'DECLINED', this.now(), text(note, 'Reason'));
-      return policy;
-    }
-    const number = text(policyNo, 'Policy number', 40);
-    const premium = amount(premiumKobo, 'Premium');
-    if (!Number.isInteger(months) || months < 1 || months > 12) throw new AppError(400, 'bad_months', 'Cover runs 1 to 12 months');
-    step(policy, ['REQUESTED'], 'ACTIVE', this.now());
-    // A renewal starts when the old cover ends, so no days are paid twice.
-    const current = this.policyFor(policy.vehicleId).live;
-    const start = current && current.id !== policy.id ? current.endsAt : this.now();
-    const end = new Date(start);
-    end.setMonth(end.getMonth() + months);
-    Object.assign(policy, { policyNo: number, premiumKobo: premium, startsAt: start, endsAt: end.getTime() });
-    this.#bill(vendorId, policy.vehicleId, 'premium', policy.id, premium, `Policy ${number}`);
-    this.#log(this.vendor(vendorId).name, 'issued policy', 'car', policy.vehicleId, number);
-    return policy;
+  // Paid off and written-off cars are still with us until their last papers and money are settled.
+  isRunning(v) {
+    return !!v.managed && ['AVAILABLE', 'ASSIGNED'].includes(v.status);
   }
 
-  fileClaim(vehicleId, { description, incidentOn }) {
+  running(vehicleId) {
     const v = this.car(vehicleId);
-    const { live } = this.policyFor(v.id);
-    if (!live) throw new AppError(409, 'not_insured', 'This car has no cover in force');
-    const at = Date.parse(incidentOn);
-    if (!Number.isFinite(at) || at > this.now() || at < live.startsAt - DAY) throw new AppError(400, 'bad_date', 'The incident date must fall within the cover and not be in the future');
-    const claim = {
-      id: randomUUID(), vehicleId: v.id, companyId: v.companyId, vendorId: live.vendorId, policyId: live.id, incidentAt: at,
-      description: text(description, 'What happened', 500), status: 'SUBMITTED', approvedKobo: 0, excessKobo: 0,
-      history: [{ status: 'SUBMITTED', at: this.now(), note: '' }],
-    };
-    this.claims.set(claim.id, claim);
-    this.#log('operations', 'filed a claim for', 'car', v.id, v.plate);
-    return claim;
+    if (!this.isRunning(v)) throw new AppError(409, 'not_ours', v.status === 'WRITTEN_OFF' ? 'This car was written off' : 'This car now belongs to its driver');
+    return v;
   }
 
-  stepClaim(vendorId, claimId, { step: next, approvedKobo, excessKobo = 0, note }) {
-    const claim = this.#mine(this.claims, vendorId, claimId, 'insurer', 'Claim');
-    if (next === 'assess') step(claim, ['SUBMITTED'], 'ASSESSING', this.now(), text(note, 'Note', 200, false));
-    else if (next === 'approve') {
-      const approved = amount(approvedKobo, 'Approved amount');
-      const excess = amount(excessKobo, 'Excess', true);
-      step(claim, ['ASSESSING'], 'APPROVED', this.now(), text(note, 'Note', 200, false));
-      Object.assign(claim, { approvedKobo: approved, excessKobo: excess });
-    } else if (next === 'reject') step(claim, ['SUBMITTED', 'ASSESSING'], 'REJECTED', this.now(), text(note, 'Reason'));
-    else if (next === 'settle') step(claim, ['APPROVED'], 'SETTLED', this.now(), text(note, 'Payment reference'));
-    else throw new AppError(400, 'bad_step', 'Unknown step');
-    this.#log(this.vendor(vendorId).name, `moved a claim to ${claim.status.toLowerCase()} for`, 'car', claim.vehicleId);
-    return claim;
+  // Who held the car: now, or at a moment in the past.
+  contractOn(vehicleId, at = null) {
+    const all = [...this.fleet.contracts.values()].filter((c) => c.vehicleId === vehicleId);
+    if (at !== null) return all.find((c) => at >= c.startedAt && at <= (c.endedAt ?? Infinity)) ?? null;
+    return all.find((c) => c.status === 'ACTIVE') ?? all.find((c) => this.fleet.passing(c)) ?? null;
   }
 
-  // ---- maintenance ----
-  openJob(vehicleId) {
-    return [...this.jobs.values()].find((j) => j.vehicleId === vehicleId && OPEN_JOB.includes(j.status)) ?? null;
+  // Why this car must stay parked, if it must. The rent clock stops for as long as it does.
+  offRoad(v) {
+    if (!this.isRunning(v)) return null;
+    if (v.managed.unsafe) return { kind: 'unsafe', text: `Do not drive this car: ${v.managed.unsafe.reason}`, why: v.managed.unsafe.reason };
+    if (OFF_ROAD_JOB.includes(this.openJob(v.id)?.status)) return { kind: 'workshop', text: 'Your car is in the workshop' };
+    if (!this.policyFor(v.id).live) return { kind: 'insurance', text: 'Your car has no insurance in force yet. Our fleet team is arranging it.' };
+    return null;
   }
 
-  serviceDue(v) {
-    const dueKm = v.managed.servicedKm + RULES.serviceEveryKm;
-    const dueAt = v.managed.servicedAt + RULES.serviceEveryDays * DAY;
-    return { dueKm, dueAt, overdue: v.managed.odometerKm >= dueKm || this.now() >= dueAt };
-  }
-
-  requestJob(vehicleId, { kind, description, claimId }) {
-    const v = this.car(vehicleId);
-    if (!v.managed.workshopId) throw new AppError(409, 'no_workshop', 'Assign a workshop to this car first');
-    if (!['service', 'repair'].includes(kind)) throw new AppError(400, 'bad_kind', 'Choose service or repair');
-    if (this.openJob(v.id)) throw new AppError(409, 'duplicate', 'This car already has an open workshop job');
-    let claim = null;
-    if (claimId) {
-      claim = find(this.claims, claimId, 'Claim');
-      if (claim.vehicleId !== v.id || !['APPROVED', 'SETTLED'].includes(claim.status)) throw new AppError(409, 'bad_claim', 'Link an approved claim on this car');
-      if ([...this.jobs.values()].some((j) => j.claimId === claim.id && !['DECLINED', 'CANCELLED'].includes(j.status))) throw new AppError(409, 'duplicate', 'That claim already has a repair job');
+  // Called after anything that takes a car off the road or puts it back.
+  syncRoad(vehicleId) {
+    const v = this.fleet.vehicles.get(vehicleId);
+    const contract = v?.managed && [...this.fleet.contracts.values()].find((c) => c.vehicleId === vehicleId && c.status === 'ACTIVE');
+    if (!contract) return;
+    const off = this.offRoad(v);
+    const paused = contract.pauses?.at(-1);
+    const running = paused && paused.to === null;
+    if (off && !running) {
+      (contract.pauses ??= []).push({ from: this.now(), to: null, why: off.kind });
+      if (off.kind === 'insurance') this.uninsured(v, contract);
     }
-    const job = {
-      id: randomUUID(), vehicleId: v.id, companyId: v.companyId, vendorId: v.managed.workshopId, kind, claimId: claim?.id ?? null,
-      description: text(description, 'Work needed', 500), status: 'REQUESTED', quoteKobo: 0, odometerKm: 0,
-      history: [{ status: 'REQUESTED', at: this.now(), note: '' }],
-    };
-    this.jobs.set(job.id, job);
-    this.#log('operations', `asked for a ${kind} for`, 'car', v.id, v.plate);
-    return job;
+    if (!off && running) paused.to = this.now();
+    const driver = this.platform.drivers.get(contract.driverId);
+    if (off && driver && !driver.lock) driver.online = false;
   }
 
-  // The workshop's steps: quote, decline, start, done.
-  stepJob(vendorId, jobId, { step: next, amountKobo, odometerKm, note }) {
-    const job = this.#mine(this.jobs, vendorId, jobId, 'workshop', 'Job');
-    if (next === 'quote') {
-      const quote = amount(amountKobo, 'Quote');
-      step(job, ['REQUESTED', 'QUOTED'], 'QUOTED', this.now(), text(note, 'Work quoted', 300));
-      job.quoteKobo = quote;
-    } else if (next === 'decline') step(job, ['REQUESTED', 'QUOTED'], 'DECLINED', this.now(), text(note, 'Reason'));
-    else if (next === 'start') step(job, ['APPROVED'], 'IN_WORKSHOP', this.now());
-    else if (next === 'done') {
-      const reading = km(odometerKm);
-      const v = this.car(job.vehicleId);
-      if (reading < v.managed.odometerKm) throw new AppError(400, 'bad_odometer', `The last reading was ${v.managed.odometerKm} km`);
-      step(job, ['IN_WORKSHOP'], 'DONE', this.now(), text(note, 'Work done', 500));
-      job.odometerKm = reading;
-    } else throw new AppError(400, 'bad_step', 'Unknown step');
-    this.#log(this.vendor(vendorId).name, `moved a job to ${job.status.toLowerCase().replaceAll('_', ' ')} for`, 'car', job.vehicleId);
-    return job;
+  // Named so the driver can be told: the cover ran out, or never began.
+  uninsured(v, contract) {
+    return { v, contract };
   }
 
-  // Our steps: approve the price, confirm the finished work, or cancel.
-  decideJob(jobId, { step: next, note }) {
-    const job = find(this.jobs, jobId, 'Job');
-    if (next === 'approve') step(job, ['QUOTED'], 'APPROVED', this.now());
-    else if (next === 'cancel') step(job, ['REQUESTED', 'QUOTED', 'APPROVED'], 'CANCELLED', this.now(), text(note, 'Reason'));
-    else if (next === 'reject_work') step(job, ['DONE'], 'IN_WORKSHOP', this.now(), text(note, 'What is still wrong'));
-    else if (next === 'confirm') {
-      step(job, ['DONE'], 'CONFIRMED', this.now());
-      const v = this.car(job.vehicleId);
-      v.managed.odometerKm = job.odometerKm;
-      if (job.kind === 'service') Object.assign(v.managed, { servicedKm: job.odometerKm, servicedAt: this.now() });
-      // The insurer pays the workshop its approved amount, less the excess. We owe the rest.
-      const claim = job.claimId ? this.claims.get(job.claimId) : null;
-      const covered = claim ? Math.max(0, Math.min(claim.approvedKobo - claim.excessKobo, job.quoteKobo)) : 0;
-      if (job.quoteKobo > covered) this.#bill(job.vendorId, job.vehicleId, 'repair', job.id, job.quoteKobo - covered, job.description.slice(0, 80));
-    } else throw new AppError(400, 'bad_step', 'Unknown step');
-    this.#log('operations', `${next.replace('_', ' ')} on a workshop job for`, 'car', job.vehicleId);
-    return job;
+  tick() {
+    for (const v of this.cars()) {
+      this.syncRoad(v.id);
+      this.release(v);
+    }
+    this.renewCover();
+    this.bookDue();
+    this.askReadings();
+    this.watchVisits();
+  }
+
+  // The last papers are signed, the last job is done and the last claim is closed: the car leaves our care.
+  release(v) {
+    if (this.isRunning(v) || this.openJob(v.id) || this.claimsOf(v.id).some((c) => OPEN_CLAIM.includes(c.status))) return;
+    const contracts = [...this.fleet.contracts.values()].filter((c) => c.vehicleId === v.id);
+    if (contracts.some((c) => this.fleet.passing(c) || ['due', 'owed'].includes(this.fleet.depositOf(c)?.state) || (c.loss?.amountKobo && !c.loss.ref))) return;
+    delete v.managed;
+    this.log('operations', 'closed our care of', 'car', v.id, v.plate);
   }
 
   // ---- what drivers tell us ----
-  #carOf(driverId) {
+  carOf(driverId) {
     const contract = this.fleet.activeContract(driverId);
     const v = contract && this.fleet.vehicles.get(contract.vehicleId);
     return v?.managed ? v : null;
   }
 
   isManagedDriver(driverId) {
-    return !!this.#carOf(driverId);
+    return !!this.carOf(driverId);
+  }
+
+  // Someone who has just paid off a car of ours keeps working on our insurance while the papers change hands,
+  // and for two weeks after, so they have time to register the car and send their own papers.
+  papersFrom(driverId) {
+    if (this.isManagedDriver(driverId)) return { until: null };
+    const contract = [...this.fleet.contracts.values()].find((c) => c.driverId === driverId && c.transfer && !c.loss && this.fleet.vehicles.get(c.vehicleId)?.handedOver);
+    if (!contract || this.platform.drivers.get(driverId)?.plate !== this.fleet.vehicles.get(contract.vehicleId).plate) return null;
+    const live = this.policyFor(contract.vehicleId).live;
+    const until = contract.transfer.doneAt ? Math.min(live?.endsAt ?? 0, contract.transfer.doneAt + 14 * DAY) : live?.endsAt ?? 0;
+    return until > this.now() ? { until: contract.transfer.doneAt ? until : null } : null;
   }
 
   #driverBlock(d) {
-    const v = d.bot ? null : this.#carOf(d.id);
-    if (!v) return null;
-    if (!this.policyFor(v.id).live) return 'Your car has no insurance in force yet. Our fleet team is arranging it.';
-    if (this.openJob(v.id)?.status === 'IN_WORKSHOP') return 'Your car is in the workshop';
-    return null;
+    const v = d.bot ? null : this.carOf(d.id);
+    return v ? this.offRoad(v)?.text ?? null : null;
   }
 
   driverCar(driverId) {
-    const v = this.#carOf(driverId);
+    const v = this.carOf(driverId);
     if (!v) return { car: null };
     const { live } = this.policyFor(v.id);
     const job = this.openJob(v.id);
+    const shop = this.vendors.get(job?.vendorId ?? v.managed.workshopId);
+    const insurer = live && this.vendors.get(live.vendorId);
+    const due = this.serviceDue(v);
     return {
       car: {
-        plate: v.plate, model: v.model, odometerKm: v.managed.odometerKm, service: this.serviceDue(v),
-        insuredUntil: live?.endsAt ?? null, policyNo: live?.policyNo ?? null,
-        workshop: job && this.vendors.get(job.vendorId)?.name, jobStatus: job?.status ?? null,
+        plate: v.plate, model: v.model, odometerKm: v.managed.odometerKm, service: { ...due, items: due.items.map(({ key, label, dueKm, dueAt, state }) => ({ key, label, dueKm, dueAt, state })) },
+        stopped: this.offRoad(v), insurance: live && { until: live.endsAt, policyNo: live.policyNo, cover: live.cover, insurer: insurer.name, phone: insurer.phone },
+        job: job && { status: job.status, kind: job.kind, description: job.description, visitAt: job.visitAt, takenAt: job.history.find((h) => h.status === 'IN_WORKSHOP')?.at ?? null, workshop: shop.name, address: shop.address ?? '', phone: shop.phone },
+        history: this.jobsOf(v.id).filter((j) => j.status === 'CONFIRMED' && j.contractId === this.fleet.activeContract(driverId).id).slice(-5).reverse().map((j) => ({ description: j.description, at: j.history.at(-1).at, guaranteeUntil: j.guaranteeUntil })),
+        claims: this.claimsOf(v.id).filter((c) => this.fleet.contracts.get(c.contractId)?.driverId === driverId).slice(-3).reverse().map((c) => ({ status: c.status, at: c.incidentAt, description: c.description, excessKobo: c.excessKobo, excessBy: c.excessBy ?? null })),
       },
       reports: [...this.reports.values()].filter((r) => r.driverId === driverId).slice(-5).reverse(),
     };
   }
 
-  report(driverId, { type, odometerKm, note }) {
-    const v = this.#carOf(driverId);
+  report(driverId, { type, odometerKm, note, canDrive = true, happenedAt, place, hurt, others, police }) {
+    const v = this.carOf(driverId);
     if (!v) throw new AppError(409, 'not_managed', 'You are not driving a car our team manages');
     if (!['odometer', 'fault', 'accident'].includes(type)) throw new AppError(400, 'bad_type', 'Unknown report');
-    const reading = km(odometerKm);
+    // After an accident nobody should have to go back to the car for a number.
+    const reading = type !== 'odometer' && !odometerKm ? v.managed.odometerKm : km(odometerKm);
     if (reading < v.managed.odometerKm || reading > v.managed.odometerKm + 20_000) throw new AppError(400, 'bad_odometer', `Check the reading. The last one was ${v.managed.odometerKm} km`);
     const open = [...this.reports.values()].filter((r) => r.driverId === driverId && r.status === 'NEW');
     if (type !== 'odometer' && open.length >= 5) throw new AppError(429, 'too_many', 'Your earlier reports are still being looked at');
-    const words = text(note, 'What is wrong', 500, type !== 'odometer');
-    v.managed.odometerKm = reading;
+    const words = text(note, type === 'accident' ? 'What happened' : 'What is wrong', 500, type !== 'odometer');
+    const crash = {};
+    if (type === 'accident') {
+      const at = happenedAt === undefined ? this.now() : Number(happenedAt);
+      if (!Number.isFinite(at) || at > this.now() + 60_000 || at < this.now() - 30 * DAY) throw new AppError(400, 'bad_date', 'Check when it happened. It must be in the last 30 days');
+      if (typeof hurt !== 'boolean') throw new AppError(400, 'missing_field', 'Say whether anyone was hurt');
+      Object.assign(crash, { happenedAt: Math.min(at, this.now()), place: text(place, 'Where it happened', 160), hurt, others: text(others, 'The other side', 300, false), police: text(police, 'Police report', 160, false) });
+    }
+    Object.assign(v.managed, { odometerKm: reading, readAt: this.now() });
     if (type === 'odometer') return { ok: true };
-    const item = { id: randomUUID(), driverId, vehicleId: v.id, type, note: words, odometerKm: reading, status: 'NEW', at: this.now() };
+    const item = { id: randomUUID(), driverId, contractId: this.contractOn(v.id)?.id ?? null, vehicleId: v.id, type, note: words, odometerKm: reading, canDrive: canDrive !== false, ...crash, photos: [], answer: '', status: 'NEW', at: this.now() };
     this.reports.set(item.id, item);
+    if (!item.canDrive) {
+      v.managed.unsafe ??= { reason: type === 'accident' ? 'it was in an accident' : 'it has a fault', reportId: item.id, at: this.now() };
+      this.syncRoad(v.id);
+    }
     return item;
   }
 
-  closeReport(id) {
-    find(this.reports, id, 'Report').status = 'HANDLED';
-    return { ok: true };
+  // The driver always hears what became of a report.
+  handled(report, answer) {
+    if (report.status !== 'NEW') return report;
+    return Object.assign(report, { status: 'HANDLED', answer: text(answer, 'What we are doing', 300), closedAt: this.now() });
+  }
+
+  answerReport(id, { answer, safe }) {
+    const report = find(this.reports, id, 'Report');
+    if (report.status !== 'NEW') throw new AppError(409, 'bad_state', 'This report is already answered');
+    const v = this.fleet.vehicles.get(report.vehicleId);
+    const stopped = v.managed?.unsafe?.reportId === report.id;
+    if (stopped && typeof safe !== 'boolean') throw new AppError(400, 'missing_field', 'Say whether the car is safe to drive');
+    this.handled(report, answer);
+    if (stopped && safe) this.setSafe(v.id, { safe: true });
+    return report;
+  }
+
+  setSafe(vehicleId, { safe, reason }) {
+    const v = this.running(vehicleId);
+    if (typeof safe !== 'boolean') throw new AppError(400, 'missing_field', 'Say whether the car is safe to drive');
+    if (safe) delete v.managed.unsafe;
+    else v.managed.unsafe = { reason: text(reason, 'Reason', 160), reportId: null, at: this.now() };
+    this.syncRoad(v.id);
+    this.log('operations', safe ? 'cleared to drive the' : 'stopped the use of the', 'car', v.id, v.plate);
+    return v;
+  }
+
+  // Something the driver must pay besides rent: an excess, or damage they caused. source: the claim or job behind it.
+  chargeDriver(source, { amountKobo, most, what, reason }) {
+    const contract = source.contractId && this.fleet.contracts.get(source.contractId);
+    if (!contract) throw new AppError(409, 'no_driver', 'No driver held the car then');
+    const already = (contract.charges ?? []).filter((x) => x.sourceId === source.id && !x.cancelledAt).reduce((n, x) => n + x.amountKobo, 0);
+    if (amount(amountKobo, 'Amount') > most - already) throw new AppError(400, 'bad_amount', `At most ₦${(most - already) / 100} can be charged`);
+    const v = this.fleet.vehicles.get(contract.vehicleId);
+    const charge = this.fleet.addCharge(contract, { amountKobo, what, reason: text(reason, 'Why the driver pays', 300), sourceId: source.id, agreementId: v.managed?.agreementId ?? null });
+    this.log('operations', 'charged a driver for', 'car', v.id, `${what}: ${charge.reason}`);
+    return charge;
+  }
+
+  // The driver's part of what the insurer paid for a written-off car.
+  payLoss(contractId, { ref }) {
+    const contract = this.contract(contractId);
+    if (!contract.loss?.amountKobo || contract.loss.ref) throw new AppError(409, 'bad_state', 'There is nothing to send');
+    contract.loss.ref = text(ref, 'Payment reference', 40);
+    this.log('operations', 'sent the driver’s share for', 'car', contract.vehicleId, contract.loss.ref);
+    return this.fleet.statement(contract);
+  }
+
+  // ---- photos: of an accident or fault, of the work, of a receipt ----
+  #record(kind, id) {
+    const map = { report: this.reports, claim: this.claims, job: this.jobs }[kind];
+    if (!map) throw new AppError(400, 'bad_kind', 'Unknown record');
+    return find(map, id, 'Record');
+  }
+
+  // save() runs only once everything is allowed.
+  addPhoto(role, subjectId, kind, id, save) {
+    const item = this.#record(kind, id);
+    const allowed = role === 'admin' || (role === 'driver' && kind === 'report' && item.driverId === subjectId) || (role === 'vendor' && item.vendorId === subjectId);
+    if (!allowed) throw new AppError(404, 'not_found', 'Record not found');
+    if (['CONFIRMED', 'CANCELLED', 'DECLINED', 'SETTLED', 'REJECTED', 'WITHDRAWN'].includes(item.status)) throw new AppError(409, 'bad_state', 'This is closed, so photos can no longer be added');
+    const list = (item.photos ??= []);
+    if (list.filter((x) => x.by === role).length >= 8) throw new AppError(409, 'too_many', 'You can add up to 8 photos');
+    const { id: photoId, mime } = save();
+    const photo = { id: photoId, mime, by: role, at: this.now() };
+    list.push(photo);
+    return photo;
+  }
+
+  photosOf(item) {
+    const report = item.reportId ? this.reports.get(item.reportId) : null;
+    return [...(report?.photos ?? []), ...(item.photos ?? [])];
+  }
+
+  // A driver sees their own reports; a partner sees the work given to them and the report behind it; an owner sees repairs to their cars.
+  photo(role, subjectId, photoId) {
+    const lists = role === 'driver' ? [...this.reports.values()].filter((r) => r.driverId === subjectId).map((r) => r.photos ?? [])
+      : [...(role === 'admin' ? [...this.reports.values()] : []), ...this.claims.values(), ...this.jobs.values()]
+        .filter((x) => role === 'admin' || (role === 'vendor' ? x.vendorId === subjectId : x.companyId === subjectId && x.kind)).map((x) => (role === 'company' ? x.photos ?? [] : this.photosOf(x)));
+    const found = lists.flat().find((x) => x.id === photoId);
+    if (!found) throw new AppError(404, 'not_found', 'Photo not found');
+    return found;
   }
 
   // ---- acting for the owner: drivers, plans and money ----
@@ -440,7 +458,7 @@ export class Managed {
     this.#active(companyId, 'full');
     if (!['drive_to_own', 'rent_to_drive', 'commission'].includes(body.type)) throw new AppError(400, 'bad_type', 'Managed fleets use drive to own, rent to drive or commission');
     const plan = this.fleet.addPlan(companyId, body);
-    this.#log('operations', 'published a work plan for', 'company', companyId, plan.title);
+    this.log('operations', 'published a work plan for', 'company', companyId, plan.title);
     return plan;
   }
 
@@ -455,7 +473,7 @@ export class Managed {
       if (approve) this.car(vehicleId);
       this.fleet.decide(application.companyId, applicationId, { approve: !!approve, vehicleId, handover });
     }
-    this.#log('operations', 'reviewed a driver application for', 'company', application.companyId);
+    this.log('operations', 'reviewed a driver application for', 'company', application.companyId);
     return application;
   }
 
@@ -468,21 +486,21 @@ export class Managed {
   driverPayment(contractId, body) {
     const contract = this.contract(contractId);
     const result = this.fleet.recordPayment(contract.companyId, contractId, body);
-    this.#log('operations', 'recorded a driver payment for', 'company', contract.companyId, String(body.ref));
+    this.log('operations', 'recorded a driver payment for', 'company', contract.companyId, String(body.ref));
     return result;
   }
 
   refuseDriverPayment(contractId, body) {
     const contract = this.contract(contractId);
     const result = this.fleet.refusePayment(contract.companyId, contractId, body);
-    this.#log('operations', 'could not find a driver payment for', 'company', contract.companyId, String(body.ref));
+    this.log('operations', 'could not find a driver payment for', 'company', contract.companyId, String(body.ref));
     return result;
   }
 
   endContract(contractId, { returned } = {}) {
     const contract = this.contract(contractId);
     const result = this.fleet.endContract(contract.companyId, contractId, { returned });
-    this.#log('operations', 'ended a driver contract for', 'company', contract.companyId);
+    this.log('operations', 'ended a driver contract for', 'company', contract.companyId);
     return result;
   }
 
@@ -498,11 +516,11 @@ export class Managed {
   }
 
   // ---- money we owe and are owed ----
-  #bill(vendorId, vehicleId, kind, sourceId, amountKobo, what) {
+  bill(vendorId, vehicleId, kind, sourceId, amountKobo, what, days = RULES.billDueDays) {
     const v = this.fleet.vehicles.get(vehicleId);
     const bill = {
       id: randomUUID(), vendorId, vehicleId, companyId: v.companyId, agreementId: v.managed?.agreementId ?? null, kind, sourceId, what,
-      amountKobo, commissionKobo: Math.floor((amountKobo * (this.vendors.get(vendorId)?.feeBps ?? 0)) / 10000), at: this.now(), dueAt: this.now() + RULES.billDueDays * DAY, paidAt: null, ref: '',
+      amountKobo, commissionKobo: Math.floor((amountKobo * (this.vendors.get(vendorId)?.feeBps ?? 0)) / 10000), at: this.now(), dueAt: this.now() + days * DAY, paidAt: null, ref: '',
     };
     this.bills.set(bill.id, bill);
   }
@@ -519,8 +537,10 @@ export class Managed {
     const reference = text(ref, 'Bank reference', 40);
     if (bill.paidAt) throw new AppError(409, 'paid', 'This bill is already marked as paid');
     if ([...this.bills.values()].some((b) => b.vendorId === bill.vendorId && b.ref === reference)) throw new AppError(409, 'duplicate', 'That reference was used for another bill');
+    const policy = bill.kind === 'premium' && this.policies.get(bill.sourceId);
+    if (policy?.status === 'ACCEPTED') step(policy, ['ACCEPTED'], 'PAID', this.now(), reference);
     Object.assign(bill, { paidAt: this.now(), ref: reference });
-    this.#log('operations', 'recorded a payment to a service partner for', 'car', bill.vehicleId, reference);
+    this.log('operations', 'recorded a payment to a service partner for', 'car', bill.vehicleId, reference);
     return this.billView(bill);
   }
 
@@ -548,7 +568,7 @@ export class Managed {
     }
     const fee = Math.floor((Math.max(0, collected) * agreement.feeBps) / 10000);
     const costs = agreement.costsBy === 'owner'
-      ? [...this.bills.values()].filter((b) => b.agreementId === agreement.id).reduce((n, b) => n + b.amountKobo, 0) : 0;
+      ? [...this.bills.values()].filter((b) => b.agreementId === agreement.id).reduce((n, b) => n + b.amountKobo, 0) - this.fleet.chargesPaid(agreement.id) : 0;
     const payments = this.payouts.get(agreement.id) ?? [];
     const paid = payments.reduce((n, x) => n + x.amountKobo, 0);
     return {
@@ -568,7 +588,7 @@ export class Managed {
     if (value > this.statement(a).owedToOwnerKobo) throw new AppError(400, 'overpaid', 'That is more than we owe this owner');
     this.canPayOwner?.(a.companyId, value);
     this.payouts.set(a.id, [...list, { ref: reference, amountKobo: value, at: this.now() }]);
-    this.#log('operations', 'recorded a payment to a car owner', 'company', a.companyId, reference);
+    this.log('operations', 'recorded a payment to a car owner', 'company', a.companyId, reference);
     return this.statement(a);
   }
 
@@ -583,35 +603,75 @@ export class Managed {
     const s = this.statement(a);
     if (value > (s.owedToJunctionKobo ?? -s.owedToOwnerKobo)) throw new AppError(400, 'overpaid', 'That is more than this owner owes');
     this.receipts.set(a.id, [...list, { ref: reference, amountKobo: value, at: this.now() }]);
-    this.#log('operations', 'recorded money received from a car owner', 'company', a.companyId, reference);
+    this.log('operations', 'recorded money received from a car owner', 'company', a.companyId, reference);
     return this.statement(a);
   }
 
   // ---- views ----
   #carView(v) {
-    const contract = [...this.fleet.contracts.values()].find((c) => c.vehicleId === v.id && c.status === 'ACTIVE');
+    const contract = this.contractOn(v.id);
     const driver = contract && this.platform.drivers.get(contract.driverId);
     const { live, pending, last } = this.policyFor(v.id);
+    const running = this.isRunning(v);
+    const claims = this.claimsOf(v.id);
+    const job = this.openJob(v.id);
+    const service = this.serviceDue(v);
+    const papers = this.fleet.careOf(v).filter((x) => ['licence', 'roadworthiness'].includes(x.key));
     const flags = [];
-    if (!v.managed.insurerId) flags.push('No insurer assigned');
-    else if (!live) flags.push(pending ? 'Waiting for the insurer' : last?.status === 'DECLINED' ? 'Insurer declined cover' : 'Not insured');
-    else if (live.endsAt - this.now() < RULES.renewWarnDays * DAY && !pending) flags.push('Insurance ends soon');
-    if (!v.managed.workshopId) flags.push('No workshop assigned');
-    if (this.serviceDue(v).overdue) flags.push('Service due');
-    if (!driver) flags.push('No driver');
     const statement = contract && this.fleet.statement(contract);
-    if (statement?.said.length) flags.push('Driver says they have paid');
-    if (statement?.notice) flags.push('Driver wants to stop');
-    if (statement?.arrearsKobo > 0) flags.push('Driver is behind on payments');
+    if (v.managed.unsafe) flags.push('Not safe to drive');
+    if (v.status === 'WRITTEN_OFF') flags.push('Written off');
+    if (v.status === 'OWNED_BY_DRIVER') flags.push(statement?.transfer?.state === 'check' ? 'Driver to sign for the papers' : statement ? 'Paid off: hand over the papers' : 'Paid off');
+    if (running) {
+      if (!v.managed.insurerId) flags.push('No insurer assigned');
+      else if (!live) flags.push(pending ? 'Waiting for insurance' : last?.status === 'DECLINED' ? 'Insurer declined cover' : 'Not insured');
+      else if (live.endsAt - this.now() < RULES.renewWarnDays * DAY && !pending) flags.push('Insurance ends soon');
+      if (!v.managed.workshopId) flags.push('No workshop assigned');
+      if (service.overdue && !job) flags.push('Service due');
+      for (const x of papers) if (['late', 'soon'].includes(x.state)) flags.push(`${x.label} ${x.state === 'late' ? 'has run out' : 'ends soon'}`);
+      if (!driver) flags.push('No driver');
+      if (statement?.said.length) flags.push('Driver says they have paid');
+      if (statement?.notice) flags.push('Driver wants to stop');
+      if (statement?.arrearsKobo > 0) flags.push('Driver is behind on payments');
+    }
     return {
-      id: v.id, companyId: v.companyId, companyName: this.fleet.company(v.companyId).name, plate: v.plate, model: v.model,
-      ...v.managed, service: this.serviceDue(v), flags,
-      policy: live ?? pending ?? last, insured: !!live,
-      job: this.openJob(v.id),
-      claims: [...this.claims.values()].filter((c) => c.vehicleId === v.id).slice(-5).reverse(),
+      id: v.id, companyId: v.companyId, companyName: this.fleet.company(v.companyId).name, plate: v.plate, model: v.model, status: v.status, running,
+      ...v.managed, service, papers, flags, costsBy: this.agreements.get(v.managed.agreementId)?.costsBy ?? 'junction',
+      policy: live ?? pending ?? last, pending, insured: !!live, stopped: this.offRoad(v),
+      job, jobs: this.jobsOf(v.id).filter((j) => j !== job).slice(-10).reverse(),
+      claims: claims.slice(-5).reverse().map((c) => ({ ...c, photos: this.photosOf(c), late: OPEN_CLAIM.includes(c.status) && this.now() > c.settleBy })),
+      reports: [...this.reports.values()].filter((r) => r.vehicleId === v.id).slice(-5).reverse(),
       driver: driver && { name: driver.name, phone: this.phoneOf?.(driver.id) ?? null, online: driver.online },
       contract: statement,
     };
+  }
+
+  // Everything about cars that needs someone here, for the desk's list and its bell.
+  waiting() {
+    const out = [];
+    const add = (vehicleId, kind, id, title, from, at, urgent = false) => out.push({ vehicleId, plate: this.fleet.vehicles.get(vehicleId)?.plate ?? '', kind, id, title, from, at, urgent });
+    const by = (id) => this.vendors.get(id)?.name ?? '';
+    const last = (x) => x.history.at(-1).at;
+    for (const r of this.reports.values()) if (r.status === 'NEW') add(r.vehicleId, 'report', r.id, r.type === 'accident' ? (r.hurt ? 'Accident: someone is hurt' : 'Accident reported') : 'Fault reported', this.platform.drivers.get(r.driverId)?.name ?? '', r.at, !!r.hurt);
+    for (const x of this.policies.values()) if (x.status === 'PRICED') add(x.vehicleId, 'policy', x.id, 'Insurance price to answer', by(x.vendorId), last(x));
+    for (const c of this.claims.values()) {
+      const title = { INFO_NEEDED: 'Insurer has a question', OFFERED: c.totalLoss ? 'Offer: the car is a total loss' : 'Claim offer to answer' }[c.status]
+        ?? (c.status === 'SETTLED' && c.totalLoss && this.fleet.vehicles.get(c.vehicleId)?.status !== 'WRITTEN_OFF' ? 'Close the written-off car' : c.status === 'REJECTED' && !c.again && last(c) > this.now() - 14 * DAY ? 'Claim turned down' : null)
+        ?? (OPEN_CLAIM.includes(c.status) && this.now() > c.settleBy ? 'Claim past 60 days' : null);
+      if (title) add(c.vehicleId, 'claim', c.id, title, by(c.vendorId), last(c));
+    }
+    for (const j of this.jobs.values()) {
+      const title = j.status === 'APPROVED' && j.missedAt ? 'Car did not reach the workshop' : j.extra ? 'Extra work to approve' : { QUOTED: 'Workshop price to approve', DONE: 'Check the finished work' }[j.status];
+      if (title) add(j.vehicleId, 'job', j.id, title, by(j.vendorId), last(j));
+    }
+    for (const c of this.fleet.contracts.values()) {
+      const v = this.fleet.vehicles.get(c.vehicleId);
+      if (!v?.managed) continue;
+      const name = this.platform.drivers.get(c.driverId)?.name ?? '';
+      if (this.fleet.passing(c) && !(c.transfer.handedAt && !c.transfer.answer)) add(v.id, 'transfer', c.id, c.transfer.answer ? 'Driver says papers are missing' : 'Paid off: hand over the papers', name, c.transfer.answer?.at ?? c.transfer.startedAt, this.now() > c.transfer.dueAt);
+      if (c.loss?.amountKobo && !c.loss.ref) add(v.id, 'loss', c.id, 'Send the driver’s share', name, c.loss.at);
+    }
+    return out.sort((a, b) => b.urgent - a.urgent || b.at - a.at);
   }
 
   vendorList() {
@@ -619,7 +679,7 @@ export class Managed {
       const bills = [...this.bills.values()].filter((b) => b.vendorId === v.id && !b.paidAt);
       return {
         id: v.id, kind: v.kind, name: v.name, contactName: v.contactName, phone: v.phone,
-        cars: this.#cars().filter((c) => c.managed[v.kind === 'insurer' ? 'insurerId' : 'workshopId'] === v.id).length,
+        cars: this.cars().filter((c) => c.managed[v.kind === 'insurer' ? 'insurerId' : 'workshopId'] === v.id).length,
         status: !v.active ? 'SUSPENDED' : v.status === 'PENDING' ? 'PENDING' : 'APPROVED',
         weOweKobo: bills.reduce((n, b) => n + b.amountKobo - (b.commissionKobo ?? 0), 0),
         overdueKobo: bills.filter((b) => b.dueAt < this.now()).reduce((n, b) => n + b.amountKobo - (b.commissionKobo ?? 0), 0),
@@ -647,8 +707,9 @@ export class Managed {
     });
     return {
       agreements,
-      cars: this.#cars().map((v) => this.#carView(v)).sort((a, b) => b.flags.length - a.flags.length),
+      cars: this.cars().map((v) => this.#carView(v)).sort((a, b) => b.flags.length - a.flags.length),
       reports: [...this.reports.values()].filter((r) => r.status === 'NEW').map((r) => ({ ...r, plate: this.fleet.vehicles.get(r.vehicleId)?.plate, driverName: this.platform.drivers.get(r.driverId)?.name })),
+      waiting: this.waiting(), settings: this.settings,
       // Contracts that are over but not finished: a deposit to send back.
       closing: [...this.fleet.contracts.values()].filter((c) => c.status === 'ENDED' && this.fleet.vehicles.get(c.vehicleId)?.managed && ['due', 'owed'].includes(this.fleet.depositOf(c)?.state))
         .map((c) => ({ ...this.fleet.statement(c), driverName: this.platform.drivers.get(c.driverId)?.name })),
@@ -667,11 +728,12 @@ export class Managed {
       // When the owner pays for the cars, every bill is theirs to see.
       costs: a.costsBy === 'owner' ? [...this.bills.values()].filter((b) => b.agreementId === a.id).map((b) => this.billView(b))
         .map(({ id, plate, kind, what, amountKobo, vendorName, at }) => ({ id, plate, kind, what, amountKobo, vendorName, at })).reverse() : [],
-      cars: this.#cars(companyId).map((v) => {
+      cars: this.cars(companyId).map((v) => {
         const c = this.#carView(v);
         return {
-          id: v.id, jobs: [...this.jobs.values()].filter((j) => j.vehicleId === v.id).slice(-5).reverse().map(({ kind, description, status, quoteKobo, history }) => ({ kind, description, status, quoteKobo, at: history.at(-1).at })),
-          claims: c.claims.map(({ description, status, approvedKobo, incidentAt }) => ({ description, status, approvedKobo, at: incidentAt })),
+          id: v.id, service: { ...c.service, items: c.service.items.map(({ label, dueKm, dueAt, state }) => ({ label, dueKm, dueAt, state })) }, stopped: c.stopped?.kind ?? null, status: v.status,
+          jobs: this.jobsOf(v.id).slice(-5).reverse().map((j) => ({ id: j.id, kind: j.kind, description: j.description, status: j.status, lines: j.lines ?? [], quoteKobo: j.quoteKobo, billedKobo: j.billedKobo ?? null, insurerKobo: j.insurerKobo ?? 0, guaranteeUntil: j.guaranteeUntil ?? 0, photos: j.photos ?? [], at: j.history.at(-1).at })),
+          claims: c.claims.map(({ description, status, approvedKobo, excessKobo, excessBy = null, totalLoss = false, incidentAt }) => ({ description, status, approvedKobo, excessKobo, excessBy, totalLoss, at: incidentAt })),
           plate: c.plate, model: c.model, odometerKm: c.odometerKm, insured: c.insured, insuredUntil: c.insured ? c.policy.endsAt : null,
           driver: c.driver?.name ?? null, jobStatus: c.job?.status ?? null, serviceOverdue: c.service.overdue,
         };
@@ -687,7 +749,7 @@ export class Managed {
       const v = this.fleet.vehicles.get(id);
       return { plate: v.plate, model: v.model, vehicleClass: v.vehicleClass, odometerKm: v.managed?.odometerKm ?? null };
     };
-    const mine = (map) => [...map.values()].filter((x) => x.vendorId === vendorId).map((x) => ({ ...x, car: car(x.vehicleId), companyId: undefined }));
+    const mine = (map) => [...map.values()].filter((x) => x.vendorId === vendorId).map((x) => ({ ...x, photos: this.photosOf(x), car: car(x.vehicleId), companyId: undefined, contractId: undefined }));
     const contact = (vehicleId) => {
       const c = [...this.fleet.contracts.values()].find((x) => x.vehicleId === vehicleId && x.status === 'ACTIVE');
       const d = c && this.platform.drivers.get(c.driverId);
@@ -695,10 +757,10 @@ export class Managed {
     };
     return {
       name: vendor.name, kind: vendor.kind,
-      cars: this.#cars().filter((v) => v.managed[insurer ? 'insurerId' : 'workshopId'] === vendorId)
+      cars: this.cars().filter((v) => v.managed[insurer ? 'insurerId' : 'workshopId'] === vendorId)
         .map((v) => ({ ...car(v.id), owner: this.fleet.company(v.companyId).name, ...(!insurer && { service: this.serviceDue(v) }) })),
       ...(insurer
-        ? { policies: mine(this.policies).reverse(), claims: mine(this.claims).reverse() }
+        ? { policies: mine(this.policies).reverse(), claims: mine(this.claims).reverse().map((c) => ({ ...c, late: OPEN_CLAIM.includes(c.status) && this.now() > c.settleBy, driver: OPEN_CLAIM.includes(c.status) ? contact(c.vehicleId) : null })) }
         : { jobs: mine(this.jobs).reverse().map((j) => ({ ...j, driver: OPEN_JOB.includes(j.status) ? contact(j.vehicleId) : null })) }),
       bills: [...this.bills.values()].filter((b) => b.vendorId === vendorId).map((b) => this.billView(b)).reverse(),
     };
@@ -711,3 +773,5 @@ export class Managed {
     this.addVendor({ kind: 'workshop', name: 'MotorCare Workshop (demo)', contactName: 'Demo contact', phone: '08000000002' });
   }
 }
+
+Object.assign(Managed.prototype, insurance, maintenance);

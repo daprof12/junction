@@ -59,6 +59,9 @@ export function signUpSteps(driver, fleet, documents, requireDocuments) {
   if (!driver.onboarding) return null;
   const { kind } = driver.onboarding;
   const contract = fleet.activeContract(driver.id);
+  // Someone who has already had a car has signed up. Without one now, the home page says how to get the next.
+  const asking = driver.onboarding.proposal || [...fleet.applications.values()].some((a) => a.driverId === driver.id && a.status === 'APPLIED');
+  if (kind !== 'own' && !contract && !asking && [...fleet.contracts.values()].some((c) => c.driverId === driver.id)) return null;
   const docs = requireDocuments ? documents.status('driver', driver.id).filter((d) => d.required) : [];
   const carDocs = ['vehicle_papers', 'insurance'];
   const toSend = (list) => list.filter((d) => ['MISSING', 'REJECTED', 'EXPIRED'].includes(d.status)).map((d) => d.label);

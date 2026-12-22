@@ -121,7 +121,7 @@ export function withReason(sheet, text, { note, label = 'Reason', reasons = [], 
 export function tabbed(tabs, start = '', onTab = () => {}) {
   const body = el('div');
   const shown = tabs.map(([name, nodes]) => [name, labelled(nodes)]).filter(([, nodes]) => nodes.length);
-  const first = Math.max(0, shown.findIndex(([name]) => name === start));
+  const first = Math.max(0, shown.findIndex(([name]) => name === start || (start && name.startsWith(`${start} (`))));
   const bar = el('nav', { className: 'tabs' }, ...shown.map(([name, nodes], i) => {
     const b = el('button', { type: 'button', textContent: name, onclick: () => {
       for (const other of bar.children) other.setAttribute('aria-pressed', String(other === b));

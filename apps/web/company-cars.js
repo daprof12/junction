@@ -5,7 +5,7 @@ import { carFile, choices, field, filePreview, needChecks, needsText } from '/wi
 import { carForm, carTitle, sendShots } from '/company-signup.js';
 import { app, badge, chips, count, day, driverOf, liveCars, need, nowDoing, pageHead, refresh, send, sendFile } from '/company-core.js';
 
-const CAR_STATUS = { AVAILABLE: ['Free', 'approved'], ASSIGNED: ['With a driver', ''], OWNED_BY_DRIVER: ['Now the driver’s', ''], RETIRED: ['Removed', ''] };
+const CAR_STATUS = { AVAILABLE: ['Free', 'approved'], ASSIGNED: ['With a driver', ''], OWNED_BY_DRIVER: ['Now the driver’s', ''], RETIRED: ['Removed', ''], WRITTEN_OFF: ['Written off', 'bad'] };
 const statusOf = (v) => (v.offRoad ? ['Off the road', 'bad'] : CAR_STATUS[v.status] ?? [v.status.toLowerCase(), '']);
 const openFaults = (d, v) => d.faults.filter((f) => f.vehicleId === v.id && f.status === 'NEW');
 

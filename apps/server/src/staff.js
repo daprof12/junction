@@ -37,6 +37,7 @@ export function areaFor(method, path) {
   if (path.startsWith('/v1/tickets/')) return 'safety';
   // Photos of a car or a receipt serve two kinds of work, so the route itself checks which.
   if (path.startsWith('/v1/contracts/')) return null;
+  if (path.startsWith('/v1/care-photos/')) return 'fleet_view';
   // Every team member has their own inbox and notifications.
   if (/^\/v1\/(inbox|push)(\/|$)|^\/v1\/me\/avatar(\/remove)?$/.test(path)) return null;
   if (!path.startsWith('/v1/admin/')) return 'staff';
@@ -53,7 +54,8 @@ export function areaFor(method, path) {
   if (rest === 'audit') return 'audit';
   if (rest === 'pricing') return write ? 'pricing' : null;
   if (rest.startsWith('partners') || rest.startsWith('integrations')) return 'partners';
-  if (/(payout|receipt|payments|deposit)$|\/bills\//.test(rest) || rest.startsWith('wallets')) return 'money';
+  if (rest === 'fleet/settings') return 'money';
+  if (/(payout|receipt|payments|deposit|paid)$|\/bills\//.test(rest) || rest.startsWith('wallets')) return 'money';
   if (/^(fleet|vendors|matching)(\/|$)/.test(rest)) return write ? 'fleet' : 'fleet_view';
   return 'staff'; // anything new is closed to all but administrators until it is listed here
 }

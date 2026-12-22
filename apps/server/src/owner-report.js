@@ -35,7 +35,7 @@ export function createOwnerReport({ platform, fleet, campaigns, managed }) {
         return since !== undefined && x.at >= Math.max(since, from) && x.at <= until;
       }), (x) => x.kobo);
       feeKobo += Math.floor((collected * a.feeBps) / 10000);
-      if (a.costsBy === 'owner') costsKobo += sum([...managed.bills.values()].filter((b) => b.agreementId === a.id && b.at >= from && b.at <= to), (b) => b.amountKobo);
+      if (a.costsBy === 'owner') costsKobo += sum([...managed.bills.values()].filter((b) => b.agreementId === a.id && b.at >= from && b.at <= to), (b) => b.amountKobo) - fleet.chargesPaid(a.id, from, to);
     }
     return { feeKobo, costsKobo };
   }

@@ -39,6 +39,15 @@ function setup({ costsBy = 'owner', service = 'full' } = {}) {
   return { platform, fleet, managed, company, car, agreement, insurer: insurer.id, workshop: workshop.id, keys: { insurer, workshop }, driver, pass: (days) => (t += days * DAY), now: () => t };
 }
 
+// Cover the usual way: a price, our yes, the premium, then the policy.
+const insure = (x, policy, policyNo, premiumKobo) => {
+  x.managed.answerCover(x.insurer, policy.id, { step: 'price', premiumKobo, excessKobo: 1_000_000 });
+  x.managed.decideCover(policy.id, { step: 'accept' });
+  x.managed.payBill([...x.managed.bills.values()].find((b) => b.sourceId === policy.id).id, { ref: `PREM-${policyNo}` });
+  return x.managed.answerCover(x.insurer, policy.id, { step: 'issue', policyNo });
+};
+const part = (amountKobo, what = 'Parts') => [{ what, kind: 'part', amountKobo }];
+
 const contract = (x) => {
   const plan = x.managed.addPlan(x.company.id, { type: 'rent_to_drive', title: 'Rent', description: 'Weekly', periodKobo: 4_000_000, period: 'week', depositKobo: 1_000_000 });
   const application = x.fleet.apply(x.driver.id, plan.id, true);
@@ -49,23 +58,23 @@ const contract = (x) => {
 test('a managed car cannot work until it is insured, and not while in the workshop', () => {
   const x = setup();
   const { managed, platform, car, driver } = x;
-  refused(() => managed.requestCover(car.id, { cover: 'comprehensive' }), 'not_managed');
+  refused(() => managed.requestCover(car.id, { cover: 'comprehensive', valueKobo: 500_000_000 }), 'not_managed');
   refused(() => managed.handover(car.id, { odometerKm: 1000, checks: ['papers'], condition: 'ok' }), 'checks');
   managed.handover(car.id, { odometerKm: 1000, checks, condition: 'small scratch' });
-  refused(() => managed.requestCover(car.id, { cover: 'comprehensive' }), 'no_insurer');
+  refused(() => managed.requestCover(car.id, { cover: 'comprehensive', valueKobo: 500_000_000 }), 'no_insurer');
   refused(() => managed.assign(car.id, { insurerId: x.workshop }), 'bad_vendor');
   managed.assign(car.id, { insurerId: x.insurer, workshopId: x.workshop });
   contract(x);
   const online = () => platform.setPresence(driver.id, { online: true, location: at.wuse2 });
   assert.throws(online, /no insurance/);
-  const policy = managed.requestCover(car.id, { cover: 'comprehensive' });
-  refused(() => managed.answerCover(x.workshop, policy.id, { accept: true }), 'not_yours');
-  managed.answerCover(x.insurer, policy.id, { accept: true, policyNo: 'P-1', premiumKobo: 9_000_000 });
+  const policy = managed.requestCover(car.id, { cover: 'comprehensive', valueKobo: 500_000_000 });
+  refused(() => managed.answerCover(x.workshop, policy.id, { step: 'price', premiumKobo: 1 }), 'not_yours');
+  insure(x, policy, 'P-1', 9_000_000);
   online();
-  refused(() => managed.requestCover(car.id, { cover: 'comprehensive' }), 'covered');
+  refused(() => managed.requestCover(car.id, { cover: 'comprehensive', valueKobo: 500_000_000 }), 'covered');
 
   const job = managed.requestJob(car.id, { kind: 'service', description: 'Oil' });
-  managed.stepJob(x.workshop, job.id, { step: 'quote', amountKobo: 2_000_000, note: 'oil and filter' });
+  managed.stepJob(x.workshop, job.id, { step: 'quote', lines: part(2_000_000, 'Oil and filter') });
   refused(() => managed.stepJob(x.workshop, job.id, { step: 'start' }), 'bad_state');
   managed.decideJob(job.id, { step: 'approve' });
   managed.stepJob(x.workshop, job.id, { step: 'start' });
@@ -73,10 +82,11 @@ test('a managed car cannot work until it is insured, and not while in the worksh
   assert.throws(online, /workshop/);
   refused(() => managed.stepJob(x.workshop, job.id, { step: 'done', odometerKm: 10, note: 'x' }), 'bad_odometer');
   managed.stepJob(x.workshop, job.id, { step: 'done', odometerKm: 1200, note: 'done' });
+  assert.throws(online, /workshop/); // not back on the road until we have checked it
   managed.decideJob(job.id, { step: 'confirm' });
   online();
-  assert.equal(car.managed.servicedKm, 1200);
-  assert.equal(managed.board().bills.length, 2);
+  assert.equal(car.managed.done.oil.km, 1200);
+  assert.equal(managed.board().bills.length, 1); // the premium was paid before the cover began
   // Cover runs out and the car stops again.
   platform.setPresence(driver.id, { online: false, location: at.wuse2 });
   x.pass(400);
@@ -89,26 +99,26 @@ test('claims, what we owe partners, and what we owe the car owner', () => {
   managed.handover(car.id, { odometerKm: 5000, checks, condition: 'ok' });
   managed.assign(car.id, { insurerId: x.insurer, workshopId: x.workshop });
   const work = contract(x);
-  const policy = managed.requestCover(car.id, { cover: 'comprehensive' });
-  managed.answerCover(x.insurer, policy.id, { accept: true, policyNo: 'P-2', premiumKobo: 3_000_000 });
+  const policy = managed.requestCover(car.id, { cover: 'comprehensive', valueKobo: 500_000_000 });
+  insure(x, policy, 'P-2', 3_000_000);
   x.pass(10);
   const claim = managed.fileClaim(car.id, { description: 'Rear hit', incidentOn: new Date(x.now() - DAY).toISOString() });
   refused(() => managed.requestJob(car.id, { kind: 'repair', description: 'bumper', claimId: claim.id }), 'bad_claim');
   managed.stepClaim(x.insurer, claim.id, { step: 'assess' });
-  managed.stepClaim(x.insurer, claim.id, { step: 'approve', approvedKobo: 8_000_000, excessKobo: 1_000_000 });
+  managed.stepClaim(x.insurer, claim.id, { step: 'offer', approvedKobo: 8_000_000, excessKobo: 1_000_000 });
+  managed.decideClaim(claim.id, { step: 'accept' });
   const job = managed.requestJob(car.id, { kind: 'repair', description: 'bumper', claimId: claim.id });
-  managed.stepJob(x.workshop, job.id, { step: 'quote', amountKobo: 8_000_000, note: 'bumper' });
+  managed.stepJob(x.workshop, job.id, { step: 'quote', lines: part(8_000_000, 'Bumper') });
   managed.decideJob(job.id, { step: 'approve' });
   managed.stepJob(x.workshop, job.id, { step: 'start' });
   managed.stepJob(x.workshop, job.id, { step: 'done', odometerKm: 5100, note: 'replaced' });
   managed.decideJob(job.id, { step: 'confirm' });
   // We owe the workshop only the excess; the insurer pays the rest.
   const bills = managed.board().bills;
-  assert.deepEqual(bills.map((b) => [b.kind, b.amountKobo]).sort(), [['premium', 3_000_000], ['repair', 1_000_000]]);
-  managed.payBill(bills[0].id, { ref: 'TRF-1' });
-  refused(() => managed.payBill(bills[0].id, { ref: 'TRF-2' }), 'paid');
+  assert.deepEqual(bills.map((b) => [b.kind, b.amountKobo]).sort(), [['repair', 1_000_000]]);
   // The two bills are owed to different partners, so each keeps its own references.
-  assert.equal(managed.payBill(bills[1].id, { ref: 'TRF-1' }).ref, 'TRF-1');
+  assert.equal(managed.payBill(bills[0].id, { ref: 'PREM-P-2' }).ref, 'PREM-P-2');
+  refused(() => managed.payBill(bills[0].id, { ref: 'TRF-2' }), 'paid');
 });
 
 test('the owner statement: collections less our fee and their costs', () => {
@@ -118,7 +128,7 @@ test('the owner statement: collections less our fee and their costs', () => {
   managed.assign(car.id, { insurerId: x.insurer });
   const work = contract(x);
   const policy = managed.requestCover(car.id, { cover: 'third_party' });
-  managed.answerCover(x.insurer, policy.id, { accept: true, policyNo: 'P-3', premiumKobo: 500_000 });
+  insure(x, policy, 'P-3', 500_000);
   managed.driverPayment(work.id, { amountKobo: 4_000_000, ref: 'D1' });
   const s = managed.statement(x.agreement);
   assert.deepEqual([s.collectedKobo, s.feeKobo, s.costsKobo, s.owedToOwnerKobo], [5_000_000, 1_000_000, 500_000, 3_500_000]);
@@ -136,7 +146,7 @@ test('money the owner pays us clears what they owe, even after the agreement end
   managed.handover(car.id, { odometerKm: 0, checks, condition: 'new' });
   managed.assign(car.id, { insurerId: x.insurer });
   const policy = managed.requestCover(car.id, { cover: 'third_party' });
-  managed.answerCover(x.insurer, policy.id, { accept: true, policyNo: 'P-4', premiumKobo: 500_000 });
+  insure(x, policy, 'P-4', 500_000);
   assert.equal(managed.statement(x.agreement).owedToOwnerKobo, -500_000);
   refused(() => managed.receiveFromOwner(x.agreement.id, { amountKobo: 500_001, ref: 'R1' }), 'overpaid');
   managed.receiveFromOwner(x.agreement.id, { amountKobo: 200_000, ref: 'R1' });
@@ -232,14 +242,17 @@ test('over HTTP: the owner can watch but not change, and partners see only their
     await call('POST', `/v1/admin/vendors/${a.id}`, admin, { feeBps: 1000 });
     assert.equal((await call('POST', `/v1/admin/vendors/${a.id}/status`, admin, { action: 'approve' })).status, 200);
     await call('POST', `/v1/admin/fleet/cars/${car.id}/assign`, admin, { insurerId: a.id });
-    const policy = (await call('POST', `/v1/admin/fleet/cars/${car.id}/cover`, admin, { cover: 'comprehensive' })).data;
+    const policy = (await call('POST', `/v1/admin/fleet/cars/${car.id}/cover`, admin, { cover: 'comprehensive', valueKobo: 500_000_000 })).data;
     assert.equal((await call('POST', '/v1/service/session', null, { name: 'One', key: b.portalKey })).status, 401);
     const one = (await call('POST', '/v1/service/session', null, { name: 'one', key: a.portalKey })).data.token;
     const two = (await call('POST', '/v1/service/session', null, { name: 'Two', key: b.portalKey })).data.token;
     assert.equal((await call('GET', '/v1/service/overview', two)).data.policies.length, 0);
-    assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, two, { accept: true, policyNo: 'x', premiumKobo: 1 })).status, 403);
+    assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, two, { step: 'price', premiumKobo: 1 })).status, 403);
     assert.equal((await call('GET', '/v1/admin/fleet', one)).status, 403);
-    assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, one, { accept: true, policyNo: 'N1', premiumKobo: 100 })).status, 200);
+    assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, one, { step: 'price', premiumKobo: 100 })).status, 200);
+    assert.equal((await call('POST', `/v1/service/policies/${policy.id}`, one, { step: 'issue', policyNo: 'N1' })).data.error.code, 'bad_state');
+    assert.equal((await call('POST', `/v1/admin/fleet/policies/${policy.id}`, one, { step: 'accept' })).status, 403);
+    assert.equal((await call('POST', `/v1/admin/fleet/policies/${policy.id}`, admin, { step: 'accept' })).data.status, 'ACCEPTED');
     // Our fee comes out of what we pay; the partner sees both figures and only their own cars.
     const own = (await call('GET', '/v1/service/overview', one)).data;
     assert.equal(own.bills[0].payableKobo, 90);

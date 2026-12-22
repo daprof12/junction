@@ -74,3 +74,13 @@ Not yet in place: two-factor sign-in for staff, and key expiry.
 - The app makes each photo smaller before sending it, which also removes the place and time stored inside it. The server does not remove these itself, so a photo sent straight to the API keeps them.
 - Signing checks the typed name against the driver's account and keeps the name, the time and the version signed. It proves the signed-in account agreed, not who held the phone.
 - Payment and deposit decisions need a reason and the safety area. Each is written to the audit log with the person who made it.
+
+## Insurance, repairs and ownership papers (implemented)
+
+- **Photos** of accidents, claims and repairs are opened only by the driver who sent them, the insurer or workshop on that case, and desk staff who may see fleets. The car owner sees the workshop’s photos, not the accident’s.
+- **Insurers and workshops** can act only on their own policies, claims and jobs. They get the driver's first name and phone only while a case is open.
+- **Money decisions** (premiums, prices, charges, the driver's share, the price limit) need the money permission or the fleet permission, and each is written to the audit log.
+- **A charge on a driver** always has a reason, and the driver can ask for it to be looked at. Someone else than the person who made the charge should decide; the screen says so but the server does not enforce it.
+- **Signing for papers** fails if the list changed after the driver opened it.
+- **Notifications** are encrypted so that only the receiving browser can read them, but they show on a locked screen. They can contain the plate, workshop and amount.
+- **Accident reports** can say that someone was hurt. This is health information: agree how long it is kept before real use.

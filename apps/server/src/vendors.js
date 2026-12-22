@@ -1,5 +1,6 @@
 // Insurers and workshops as partners: onboarding, their own records on each car, reports and our fee.
 import { AppError } from './domain.js';
+import { OPEN_CLAIM } from './insurance.js';
 
 export const VENDOR_SERVICES = {
   insurer: ['comprehensive', 'third_party'],
@@ -115,8 +116,8 @@ export function createVendorDesk(managed, fleet, platform) {
       const live = policies.filter((x) => x.status === 'ACTIVE' && x.endsAt > now());
       return [
         ['Policies in force', live.length], ['Ending in 30 days', live.filter((x) => x.endsAt - now() < 30 * DAY).length],
-        ['Cover requests waiting', policies.filter((x) => x.status === 'REQUESTED').length], ['Requests declined', policies.filter((x) => x.status === 'DECLINED').length],
-        ['Claims filed', claims.length], ['Claims open', claims.filter((x) => ['SUBMITTED', 'ASSESSING', 'APPROVED'].includes(x.status)).length],
+        ['Cover requests waiting', policies.filter((x) => ['REQUESTED', 'PAID'].includes(x.status)).length], ['Requests declined', policies.filter((x) => x.status === 'DECLINED').length],
+        ['Claims filed', claims.length], ['Claims open', claims.filter((x) => OPEN_CLAIM.includes(x.status)).length],
         ['Claims settled', claims.filter((x) => x.status === 'SETTLED').length], ['Claims rejected', claims.filter((x) => x.status === 'REJECTED').length],
         ['Average days to issue cover', days(policies, 'REQUESTED', 'ACTIVE')], ['Average days to settle a claim', days(claims, 'SUBMITTED', 'SETTLED')],
       ];

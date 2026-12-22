@@ -22,7 +22,7 @@ const FIELDS = {
   pool: ['groups', 'avoid'],
   hub: ['events', 'seq'],
   messaging: ['messages', 'subs', 'vapid'],
-  managed: ['agreements', 'vendors', 'policies', 'claims', 'jobs', 'bills', 'reports', 'payouts', 'receipts'],
+  managed: ['agreements', 'vendors', 'policies', 'claims', 'jobs', 'bills', 'reports', 'payouts', 'receipts', 'settings'],
   staff: ['members', 'suspensions', 'roles', 'profiles'],
   integrations: ['apps', 'events', 'seq'],
   wallet: ['entries', 'settings', 'banks', 'identities', 'pins'],

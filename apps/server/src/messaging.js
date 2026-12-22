@@ -42,14 +42,15 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
   const thread = (kind, to) => state.messages.filter((m) => m.kind === kind && m.to === to);
 
   // A notification to every device the user turned them on for. It never holds up the request.
-  function notify(kind, to, title, body) {
+  // place: the part of the app a tap opens, such as 'car'.
+  function notify(kind, to, title, body, place = '') {
     // A team member who has been switched off is told nothing more.
     if (kind === 'staff' && !people.staff().some((x) => x.id === to)) return Promise.resolve();
     const sends = [...state.subs.values()].filter((s) => s.kind === kind && s.to === to).map(async (s) => {
       // Nor is someone removed from a company's team.
       if (kind === 'company' && s.actor && !accounts.team(to).some((t) => t.phone === s.actor)) return state.subs.delete(s.endpoint);
       try {
-        if (!(await push(s, { title, body: body.slice(0, 160), url: PAGES[kind] }, keys(), now()))) state.subs.delete(s.endpoint);
+        if (!(await push(s, { title, body: body.slice(0, 160), url: `${PAGES[kind]}${place && `#${place}`}` }, keys(), now()))) state.subs.delete(s.endpoint);
       } catch (e) {
         console.warn(`Notification not sent: ${e.message}`);
       }
@@ -72,10 +73,10 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
   }
 
   // News from the system itself: a message the person can read again, and a notification.
-  function tell(kind, id, text) {
+  function tell(kind, id, text, place) {
     if (!people[kind]().some((x) => x.id === id)) return;
     add(kind, id, 'junction', 'Junction', clean(text)).auto = true;
-    notify(kind, id, 'Junction', text);
+    notify(kind, id, 'Junction', text, place);
   }
 
   const view = ({ from, by, text, at, readAt }) => ({ from, by, text, at, read: !!readAt });

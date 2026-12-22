@@ -2,12 +2,12 @@
 import { button, el, empty, h2, modal, naira, p, row } from '/common.js';
 import { agreedText, bar } from '/plans.js';
 import { choices, field, planTerms, signUpRows } from '/widgets.js';
-import { SIDES, depositCard, depositForm, disagreementCard, photoBox, recordCard, recordForm } from '/handover.js';
+import { SIDES, chargeCards, depositCard, depositForm, disagreementCard, lossCard, photoBox, recordCard, recordForm, transferCard, transferForm } from '/handover.js';
 import { carTitle } from '/company-signup.js';
 import { openConversation } from '/messaging.js';
 import { table } from '/ops-ui.js';
 import { bonuses, offers } from '/company-offers.js';
-import { activeDrivers, amount, app, badge, chips, count, day, get, go, justStarted, kobo, need, nowDoing, pageHead, refresh, runByUs, send, when, words } from '/company-core.js';
+import { activeDrivers, amount, app, badge, chips, count, day, get, go, justStarted, kobo, need, nowDoing, pageHead, passing, refresh, runByUs, send, when, words } from '/company-core.js';
 
 const paysUs = (c) => ['rent_to_drive', 'drive_to_own', 'commission'].includes(c.terms.type);
 const NAMES = { rent_to_drive: 'Rent to drive', drive_to_own: 'Drive to own', commission: 'Share of fares', salary: 'Salary', other: 'Other' };
@@ -99,8 +99,10 @@ function showDriver(box, contractId) {
     el('div', { className: 'itemhead' }, el('strong', { textContent: `${NAMES[c.terms.type]} · ${c.plate}` }), payBadge(x)),
     c.toOwnKobo !== null ? el('div', {}, bar(c.paidKobo, c.terms.totalKobo, 'Paid towards owning the car'),
       el('p', { className: 'under' }, el('span', { textContent: `${naira(c.paidKobo)} paid` }), el('span', { textContent: c.toOwnKobo ? `${naira(c.toOwnKobo)} left` : 'The car is theirs' }))) : null,
-    on && !ours ? el('div', { className: 'actions' }, x.phone ? el('a', { className: 'button compact', href: `tel:${x.phone}`, textContent: `Call ${driverName(x)}` }) : null, can.edit ? button('Message', () => talkTo(x), 'compact') : null) : null,
+    (on || passing(x)) && !ours ? el('div', { className: 'actions' }, x.phone ? el('a', { className: 'button compact', href: `tel:${x.phone}`, textContent: `Call ${driverName(x)}` }) : null, can.edit ? button('Message', () => talkTo(x), 'compact') : null) : null,
     ours ? p('Our team looks after this driver for you.', 'muted') : null,
+    transferCard(app.token, c, false, acts && ['preparing', 'missing', 'check'].includes(c.transfer?.state) ? step(c.transfer.handedAt ? 'Change the list' : 'Hand over the papers', () => transferForm(box, app.token, c, base(contractId), again), 'compact primary') : null),
+    lossCard(c), ...chargeCards(c),
     ...c.asked.toReversed().map((y) => disagreementCard(app.token, y, y.status === 'OPEN' && !ours && (can.pay || can.edit) ? step(y.answer ? 'Change your side' : 'Give your side', () => sideStep(box, x, y, again), 'compact primary') : null)),
     c.notice ? p(`Wants to stop driving this car: ${c.notice.reason}`, 'warn') : null,
     ...(ours ? [] : c.said.map((s) => el('div', { className: 'said' }, row(`Says they paid · ${s.ref}`, naira(s.amountKobo)),
@@ -108,7 +110,7 @@ function showDriver(box, contractId) {
         await send(`/v1/company/contracts/${contractId}/payments`, { amountKobo: s.amountKobo, ref: s.ref });
         await again();
       }, 'compact primary'), box.act('I cannot find it', () => box.push('Not received?', ...refuseStep(box, x, s, again)), 'compact')) : null))),
-    row('Now', nowDoing(x)), x.blocked && on ? p(x.rejection ? 'Junction is reviewing this driver’s account.' : 'Something stops this driver going online, such as an expired paper or unpaid fees. They can see what it is in their app.', 'warn') : null,
+    c.paused ? p('The car is off the road, so no rent is added until it is back.', 'warn') : null, row('Now', nowDoing(x)), x.blocked && on ? p(x.rejection ? 'Junction is reviewing this driver’s account.' : 'Something stops this driver going online, such as an expired paper or unpaid fees. They can see what it is in their app.', 'warn') : null,
     row('Trips in this car', String(x.trips)), pays ? row('Owed to you', naira(c.arrearsKobo)) : null,
     on && c.nextDueAt ? row(c.terms.type === 'salary' ? 'Next salary' : 'Next payment', `${naira(c.terms.periodKobo)} on ${day(c.nextDueAt)}`) : null,
     row(c.terms.type === 'salary' ? 'Salary paid so far' : 'Received so far', naira(c.paidKobo)),
@@ -196,18 +198,19 @@ function payBadge(x) {
   const c = x.contract;
   if (c.asked.some((y) => y.status === 'OPEN')) return badge('Junction is looking', 'pending');
   if (['due', 'owed'].includes(c.deposit?.state)) return badge('Deposit to settle', 'pending');
-  if (c.status !== 'ACTIVE') return badge(c.status === 'COMPLETED' ? 'Paid off' : 'Ended');
+  if (passing(x)) return badge(...(c.transfer.late ? ['Papers are late', 'bad'] : { preparing: ['Hand over the papers', 'pending'], missing: ['Papers missing', 'bad'], check: ['Driver to sign', 'pending'] }[c.transfer.state]));
+  if (c.status !== 'ACTIVE') return badge(c.loss ? 'Written off' : c.status === 'COMPLETED' ? 'Paid off' : 'Ended');
   if (c.said.length) return badge('Says they paid', 'pending');
   if (!paysUs(c)) return badge(NAMES[c.terms.type]);
   if (c.arrearsKobo && justStarted(x)) return badge('First payment due', 'pending');
   return c.arrearsKobo ? badge(`Behind ${naira(c.arrearsKobo)}`, 'bad') : badge('Up to date', 'approved');
 }
 // Whoever needs the owner comes first.
-const pressing = (x) => (x.contract.said.length ? 1e15 : 0) + (x.contract.notice ? 5e14 : 0) + x.contract.arrearsKobo;
+const pressing = (x) => (passing(x) && x.contract.transfer.state !== 'check' ? 2e15 : 0) + (x.contract.said.length ? 1e15 : 0) + (x.contract.notice ? 5e14 : 0) + x.contract.arrearsKobo;
 
 function onContract(d) {
-  const active = activeDrivers(d).sort((a, b) => pressing(b) - pressing(a) || a.name.localeCompare(b.name));
-  const past = d.drivers.filter((x) => x.contract.status !== 'ACTIVE').sort((a, b) => b.contract.endedAt - a.contract.endedAt);
+  const active = d.drivers.filter((x) => x.contract.status === 'ACTIVE' || passing(x)).sort((a, b) => pressing(b) - pressing(a) || a.name.localeCompare(b.name));
+  const past = d.drivers.filter((x) => x.contract.status !== 'ACTIVE' && !passing(x)).sort((a, b) => b.contract.endedAt - a.contract.endedAt);
   const due = (c) => (c.nextDueAt && c.terms.periodKobo ? { text: day(c.nextDueAt), sub: naira(c.terms.periodKobo), sort: c.nextDueAt } : '');
   if (!active.length && !past.length) return [empty('No drivers yet. Publish an offer and approve an application.')];
   return [

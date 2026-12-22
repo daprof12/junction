@@ -2,12 +2,14 @@
 import { api, button, el, h2, naira, p, row } from '/common.js';
 import { planTerms, signUpRows } from '/widgets.js';
 import { SIDES, depositCard, depositForm, disagreementCard, recordCard, recordForm } from '/handover.js';
+import { careKit } from '/ops-care.js';
 import { badge, confirmed, day, facts, filterBar, footbar, headline, input, items, part, popup, select, step, tabbed, table, tableSection, tick, tiles, toast, withReason, words } from '/ops-ui.js';
 
 const numberInput = (label) => input(label, { type: 'number', min: 0, placeholder: '0' });
 const kobo = (node) => Math.round(Number(node.value) * 100);
 const km = (n) => `${n.toLocaleString('en-NG')} km`;
-const NEXT = { REQUESTED: 'The workshop has not priced this yet.', QUOTED: 'The workshop has given a price. Approve it so work can start.', APPROVED: 'The workshop is doing the work.', DONE: 'The workshop says the work is done. Check the car, then confirm.' };
+const PIC = { policy: 'umbrella', claim: 'umbrella', job: 'wrench', transfer: 'doc', loss: 'Wallet' };
+const TAB = { policy: 'Insurance', claim: 'Insurance', job: 'Care', transfer: 'Driver contract', loss: 'Driver contract' };
 
 export async function fleetScreen(token, saved) {
   const d = await api('/v1/admin/fleet', { token });
@@ -44,6 +46,8 @@ export async function fleetScreen(token, saved) {
   };
   const act = (sheet, text, path, body, done, className = 'primary') => sheet.act(text, () => run(sheet, path, typeof body === 'function' ? body() : body, done), className);
   const back = (sheet) => button('Go back', sheet.pop);
+  const care = careKit({ token, act, back, run, saved, bills: d.bills });
+  const vendorName = (id) => d.vendors.find((v) => v.id === id)?.name ?? 'Not chosen';
   const insurers = d.vendors.filter((v) => v.kind === 'insurer' && v.status === 'APPROVED');
   const workshops = d.vendors.filter((v) => v.kind === 'workshop' && v.status === 'APPROVED');
 
@@ -153,20 +157,6 @@ export async function fleetScreen(token, saved) {
       full ? step(sheet, 'Publish a work plan', () => plan(sheet, a), 'primary') : null)];
   });
 
-  const jobPart = (sheet, job) => {
-    const path = `fleet/jobs/${job.id}`;
-    const last = job.history.at(-1);
-    const decide = (text, name, done, className) => step(sheet, text, () => {
-      const note = input('Note to the workshop (optional)', { placeholder: '' });
-      return [note, footbar(back(sheet), act(sheet, text, path, () => ({ step: name, note: note.value }), done, className === 'compact' ? 'primary' : 'danger'))];
-    }, className);
-    return part('At the workshop', facts([`${words(job.kind)}: ${job.description}`, words(job.status)], job.quoteKobo ? ['Quoted price', naira(job.quoteKobo)] : null),
-      p(NEXT[job.status] ?? '', 'muted'), last?.note ? p(`Latest note: ${last.note}`, 'muted') : null,
-      el('div', { className: 'actions' }, job.status === 'QUOTED' ? decide('Approve price', 'approve', 'Price approved', 'compact') : null,
-        job.status === 'DONE' ? decide('Confirm work', 'confirm', 'Work confirmed', 'compact') : null, job.status === 'DONE' ? decide('Send back', 'reject_work', 'Sent back to the workshop', 'compact') : null,
-        ['REQUESTED', 'QUOTED', 'APPROVED'].includes(job.status) ? decide('Cancel job', 'cancel', 'Job cancelled', 'compact danger') : null));
-  };
-
   // Money a driver says they sent. It counts only once someone here has seen it arrive.
   const said = (sheet, contract) => contract.said.map((x) => part(`Says they paid ${naira(x.amountKobo)}`, facts(['Reference', x.ref], ['Told us', day(x.at)]),
     el('div', { className: 'actions' }, act(sheet, 'Received', `fleet/contracts/${contract.contractId}/payments`, { amountKobo: x.amountKobo, ref: x.ref }, 'Driver payment recorded', 'compact'),
@@ -188,50 +178,39 @@ export async function fleetScreen(token, saved) {
       }, 'danger'))].filter(Boolean);
   };
 
-  const car = (c) => popup(`${c.plate} · ${c.model}`, (sheet) => {
+  // start: the tab to open on, when something there is waiting.
+  const car = (c, start = '') => popup(`${c.plate} · ${c.model}`, (sheet) => {
     const { contract } = c;
     const partners = () => {
       const insurer = select('Insurer', [['', 'No insurer'], ...insurers.map((v) => [v.id, v.name])], c.insurerId ?? '');
       const workshop = select('Workshop', [['', 'No workshop'], ...workshops.map((v) => [v.id, v.name])], c.workshopId ?? '');
       return [insurer, workshop, footbar(back(sheet), act(sheet, 'Save changes', `fleet/cars/${c.id}/assign`, () => ({ insurerId: insurer.value, workshopId: workshop.value }), 'Insurer and workshop saved'))];
     };
-    const cover = () => {
-      const type = select('Type of cover', [['comprehensive', 'Comprehensive'], ['third_party', 'Third party']]);
-      return [type, footbar(back(sheet), act(sheet, 'Ask for cover', `fleet/cars/${c.id}/cover`, () => ({ cover: type.value }), 'The insurer has your request'))];
-    };
-    const sendToWorkshop = () => {
-      const kind = select('Kind of work', [['service', 'Service'], ['repair', 'Repair']]);
-      const work = input('Work needed', { placeholder: 'e.g. Brakes squeal when stopping' });
-      const claimable = c.claims.filter((x) => ['APPROVED', 'SETTLED'].includes(x.status));
-      const linked = select('Insurance claim that pays for it', [['', 'No insurance claim'], ...claimable.map((x) => [x.id, x.description.slice(0, 40)])]);
-      return [kind, work, claimable.length ? linked : null, footbar(back(sheet), act(sheet, 'Send to workshop', `fleet/cars/${c.id}/job`,
-        () => ({ kind: kind.value, description: work.value, claimId: linked.value || undefined }), 'Sent to the workshop'))];
-    };
-    const claim = () => {
-      const what = input('What happened', { placeholder: '' });
-      const date = input('Date it happened', { type: 'date' });
-      return [what, date, footbar(back(sheet), act(sheet, 'File claim', `fleet/cars/${c.id}/claim`, () => ({ description: what.value, incidentOn: date.value }), 'Claim sent to the insurer'))];
-    };
     const payment = () => {
       const amount = numberInput('Amount (₦)');
       const ref = input('Payment reference', { maxLength: 40, placeholder: '' });
       return [amount, ref, footbar(back(sheet), act(sheet, 'Record payment', `fleet/contracts/${contract.contractId}/payments`, () => ({ amountKobo: kobo(amount), ref: ref.value }), 'Driver payment recorded'))];
     };
-    return [headline(c.companyName, badge(c.insured ? 'Insured' : 'Not insured', c.insured ? 'approved' : 'pending')), ...c.flags.map((f) => p(f, 'warn')),
+    const claims = c.claims.filter((x) => !['SETTLED', 'REJECTED', 'WITHDRAWN'].includes(x.status)).length;
+    return [headline(c.companyName, badge(...(!c.running ? [c.status === 'WRITTEN_OFF' ? 'Written off' : 'Paid off', c.status === 'WRITTEN_OFF' ? 'bad' : 'approved'] : c.stopped ? ['Off the road', 'bad'] : ['On the road', 'approved']))), ...c.flags.map((f) => p(f, 'warn')),
       tabbed([
         ['Overview', [facts(['Driver', c.driver ? `${c.driver.name} · ${c.driver.online ? 'online' : 'offline'}` : 'None'], c.driver?.phone ? ['Driver’s phone', c.driver.phone] : null,
-          ['Odometer', km(c.odometerKm)], ['Next service', `${km(c.service.dueKm)} or ${day(c.service.dueAt)}`]), c.job ? jobPart(sheet, c.job) : null]],
-        ['Insurance', [facts(['Cover', c.insured ? `Until ${day(c.policy.endsAt)}` : c.policy ? words(c.policy.status) : 'None'], c.insured ? ['Policy number', c.policy.policyNo] : null),
-          el('div', { className: 'actions' }, step(sheet, 'Ask insurer for cover', cover, 'compact'), c.insured ? step(sheet, 'File a claim', claim, 'compact') : null),
-          c.claims.length ? part('Claims', ...c.claims.map((x) => row(`${day(x.incidentAt)} · ${x.description}`, `${words(x.status)}${x.approvedKobo ? ` · ${naira(x.approvedKobo)}` : ''}`))) : null]],
-        ['Driver contract', contract ? [contract.notice ? p(`Wants to stop: ${contract.notice.reason}`, 'warn') : null, ...said(sheet, contract), ...contract.asked.map((x) => disagreementCard(token, x)), ...planTerms(contract.terms), facts(['Driver owes', naira(contract.arrearsKobo)]), depositCard(contract), record(sheet, contract, 'given'),
-          el('div', { className: 'actions' }, step(sheet, 'Record a payment', payment, 'compact'),
-            step(sheet, 'End contract', () => endContract(sheet, c), 'compact danger'))].filter(Boolean) : []]]),
-      footbar(step(sheet, 'Insurer and workshop', partners), c.job ? null : step(sheet, 'Send to workshop', sendToWorkshop, 'primary'))];
+          ['Odometer', km(c.odometerKm)], c.running ? ['Next service', `${km(c.service.dueKm)} or ${day(c.service.dueAt)}`] : null, ['Insurance', c.insured ? `Until ${day(c.policy.endsAt)}` : 'None'], ['Insurer', vendorName(c.insurerId)], ['Workshop', vendorName(c.workshopId)], ['Insurance and repairs', c.costsBy === 'owner' ? 'Paid by the owner' : 'Paid by Junction'])]],
+        [claims ? `Insurance (${claims})` : 'Insurance', care.insuranceTab(sheet, c)],
+        [c.job ? 'Care (1)' : 'Care', care.careTab(sheet, c)],
+        ['Driver contract', contract ? [contract.notice ? p(`Wants to stop: ${contract.notice.reason}`, 'warn') : null, ...care.contractParts(sheet, c), ...said(sheet, contract), ...contract.asked.map((x) => disagreementCard(token, x)), ...planTerms(contract.terms), facts(['Driver has paid', naira(contract.paidKobo)], ['Driver owes', naira(contract.arrearsKobo)]), depositCard(contract), record(sheet, contract, 'given'),
+          contract.status === 'ACTIVE' ? el('div', { className: 'actions' }, step(sheet, 'Record a payment', payment, 'compact'),
+            step(sheet, 'End contract', () => endContract(sheet, c), 'compact danger')) : null].filter(Boolean) : []]], start),
+      c.running ? footbar(step(sheet, 'Insurer and workshop', partners)) : null];
   });
 
-  const report = (r) => popup(`${r.plate} · ${r.type}`, (sheet) => [headline(r.driverName, badge('Open', 'bad')), facts(['Odometer', km(r.odometerKm)]), part('What the driver said', p(r.note)),
-    footbar(act(sheet, 'Mark handled', `fleet/reports/${r.id}`, {}, 'Report marked as handled'))]);
+  const report = (r) => popup(`${r.plate} · ${r.type}`, (sheet) => care.reportParts(sheet, r, d.cars.find((c) => c.id === r.vehicleId)));
+
+  // The limit under which a service needs nobody's approval.
+  const limit = () => popup('Service price limit', (sheet) => {
+    const most = input('Approve services up to (₦)', { type: 'number', min: 0, value: d.settings.serviceLimitKobo / 100 });
+    return [p('A service at or below this price is approved by itself. Repairs always need a person. Type 0 to check every price.', 'muted'), most, footbar(act(sheet, 'Save', 'fleet/settings', () => ({ serviceLimitKobo: kobo(most) }), 'Price limit saved'))];
+  }, { small: true });
 
   const waiting = d.agreements.filter((a) => a.status === 'REQUESTED');
   const offered = d.agreements.filter((a) => a.status === 'OFFERED');
@@ -239,7 +218,8 @@ export async function fleetScreen(token, saved) {
   const active = d.agreements.filter((a) => a.status === 'ACTIVE');
   const closing = d.agreements.filter((a) => a.status === 'ENDED');
   const work = [
-    ...d.reports.map((r) => ({ id: r.id, icon: 'alert', onclick: () => report(r), cells: [`${r.plate} · ${r.type}`, 'Driver report', r.driverName, badge('Open', 'bad')] })),
+    ...d.waiting.map((x) => ({ id: x.kind === 'report' ? x.id : x.vehicleId, icon: PIC[x.kind] ?? 'alert', onclick: () => (x.kind === 'report' ? report(d.reports.find((r) => r.id === x.id)) : car(d.cars.find((c) => c.id === x.vehicleId), TAB[x.kind])),
+      cells: [x.plate, x.title, x.from, badge(x.urgent ? 'Urgent' : 'Open', x.urgent || x.kind === 'report' ? 'bad' : 'pending')] })),
     ...waiting.map((a) => ({ id: a.id, icon: 'building', onclick: () => request(a), cells: [a.companyName, a.service === 'full' ? 'Asks for full management' : 'Asks for driver recruitment', a.contactName ?? '', badge('New', 'pending')] })),
     ...leaving.map((a) => ({ id: a.id, icon: 'building', onclick: () => agreement(a), cells: [a.companyName, 'Asks to end the agreement', a.contactName ?? '', badge('Open', 'pending')] })),
     ...active.flatMap((a) => a.applications.map((x) => ({ id: x.id, icon: 'Account', onclick: () => popup(x.name, (sheet) => applicant(sheet, a, x)), cells: [x.name, 'Wants to drive', a.companyName, badge(x.answerBy ? `Answer by ${day(x.answerBy)}` : 'Open', 'pending')] }))),
@@ -256,7 +236,7 @@ export async function fleetScreen(token, saved) {
     cars.replaceChildren(table('Cars with our team', ['Car', 'Owner', 'Driver', '#Odometer', 'Insurance', 'Status'], shown.map((c) => ({
       id: c.id, icon: 'car', onclick: () => car(c),
       cells: [{ text: c.plate, sub: c.model }, c.companyName, c.driver?.name ?? 'No driver', { text: km(c.odometerKm), sort: c.odometerKm }, c.insured ? `Until ${day(c.policy.endsAt)}` : 'None',
-        c.flags.length ? badge(c.flags[0], 'bad') : badge(c.job ? 'At the workshop' : 'Good', c.job ? 'pending' : 'approved')],
+        c.flags.length ? badge(c.flags[0], 'bad') : badge(c.job ? 'Workshop booked' : 'Good', c.job ? 'pending' : 'approved')],
     })), d.cars.length ? 'No car matches.' : 'No cars handed to us yet.'));
   };
   const filters = filterBar(drawCars, { q: input('Search', { type: 'search', maxLength: 40, placeholder: 'Plate, owner or driver' }),
@@ -265,7 +245,9 @@ export async function fleetScreen(token, saved) {
 
   return el('div', {},
     tiles([{ label: 'New requests', value: waiting.length, icon: 'building', alert: waiting.length > 0 }, { label: 'Driver reports', value: d.reports.length, icon: 'alert', alert: d.reports.length > 0 },
-      { label: 'Car owners', value: active.length, icon: 'people' }, { label: 'Cars with our team', value: d.cars.length, icon: 'car' }]),
+      { label: 'Off the road', value: d.cars.filter((c) => c.stopped).length, icon: 'wrench', alert: d.cars.some((c) => c.stopped) },
+      { label: 'Car owners', value: active.length, icon: 'people' }, { label: 'Cars with our team', value: d.cars.length, icon: 'car' },
+      { label: 'Service price limit', value: d.settings.serviceLimitKobo ? naira(d.settings.serviceLimitKobo) : 'None', icon: 'Wallet', onclick: limit }]),
     tableSection('Waiting for you', ['Item', 'What it is', 'From', 'Status'], work, 'Nothing waiting. Requests from car owners, new drivers and deposits show here.'),
     tableSection('Car owners', ['Owner', 'Service', '#To do', 'Status'], [...offered, ...active, ...closing].map((a) => ({
       id: a.id, icon: 'building', onclick: () => (a.status === 'OFFERED' ? request(a) : agreement(a)),

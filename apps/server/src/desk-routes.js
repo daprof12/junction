@@ -18,7 +18,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
       add('Safety', i.id, 'alert', `SOS from ${name ?? `a ${i.raisedBy}`}`, [i.from && `${i.from} → ${i.to}`, i.plate].filter(Boolean).join(' · ') || `Raised by the ${i.raisedBy}`, i.lastAt, true);
     }
     for (const x of trips.disputeQueue()) add('Dashboard', x.id, 'flag', 'Trip report', x.reason.replaceAll('_', ' '), x.at);
-    for (const x of settling.queue()) add('Dashboard', x.id, 'Wallet', x.kind === 'deposit' ? 'Deposit disagreement' : 'Payment disagreement', `${x.driverName} and ${x.companyName}`, x.at);
+    for (const x of settling.queue()) add('Dashboard', x.id, 'Wallet', { deposit: 'Deposit disagreement', papers: 'Papers not handed over', charge: 'Charge disagreement', loss: 'Write-off disagreement' }[x.kind] ?? 'Payment disagreement', `${x.driverName} and ${x.companyName}`, x.at);
     for (const t of fleet.tickets.values()) if (t.status === 'OPEN' && !t.direct) add('Messages', t.id, 'inApp', t.subject, `Support request from a ${t.role}`, t.at);
   }
   if (may('verify')) {
@@ -35,7 +35,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
       if (a.status === 'ACTIVE' && a.service === 'full') for (const x of a.applications) if (x.verified) add('Fleet', a.id, 'Account', 'Driver waiting for a car', `${x.name} · ${a.companyName}`, x.at);
       if (a.status === 'ACTIVE' && a.endAsked) add('Fleet', a.id, 'building', 'Car owner asks to end the agreement', a.companyName, a.endAsked.at);
     }
-    for (const r of board.reports) add('Fleet', r.id, 'alert', `${r.type === 'accident' ? 'Accident' : 'Fault'} on ${r.plate}`, r.driverName, r.at);
+    for (const x of board.waiting) add('Fleet', x.kind === 'report' ? x.id : x.vehicleId, { report: 'alert', policy: 'umbrella', claim: 'umbrella', job: 'wrench', transfer: 'car', loss: 'Wallet' }[x.kind], `${x.title} · ${x.plate}`, x.from, x.at, x.urgent);
     for (const x of board.closing) add('Fleet', x.contractId, 'Wallet', 'Deposit to return', `${x.driverName} · ${x.plate}`, x.endedAt);
     for (const c of board.cars) {
       for (const x of c.contract?.said ?? []) add('Fleet', c.id, 'Wallet', 'Driver says they have paid', `${c.driver.name} · ${c.plate}`, x.at);
