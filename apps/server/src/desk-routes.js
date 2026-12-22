@@ -5,7 +5,7 @@ import { OWNER } from './staff.js';
 const LIST = 40;
 
 // Everything waiting for this person, newest first. Each role is told only about its own work.
-function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, managed, nameOf }) {
+function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, managed, settling, nameOf }) {
   const may = (area) => who.areas.includes(area);
   const joined = (role, id) => accounts.forSubject(role, id)?.createdAt ?? 0;
   const out = [];
@@ -18,6 +18,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
       add('Safety', i.id, 'alert', `SOS from ${name ?? `a ${i.raisedBy}`}`, [i.from && `${i.from} → ${i.to}`, i.plate].filter(Boolean).join(' · ') || `Raised by the ${i.raisedBy}`, i.lastAt, true);
     }
     for (const x of trips.disputeQueue()) add('Dashboard', x.id, 'flag', 'Trip report', x.reason.replaceAll('_', ' '), x.at);
+    for (const x of settling.queue()) add('Dashboard', x.id, 'Wallet', x.kind === 'deposit' ? 'Deposit disagreement' : 'Payment disagreement', `${x.driverName} and ${x.companyName}`, x.at);
     for (const t of fleet.tickets.values()) if (t.status === 'OPEN' && !t.direct) add('Messages', t.id, 'inApp', t.subject, `Support request from a ${t.role}`, t.at);
   }
   if (may('verify')) {
@@ -31,11 +32,14 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
     const board = managed.board();
     for (const a of board.agreements) {
       if (a.status === 'REQUESTED') add('Fleet', a.id, 'building', 'Car owner asks for our service', a.companyName, a.requestedAt);
+      if (a.status === 'ACTIVE' && a.service === 'full') for (const x of a.applications) if (x.verified) add('Fleet', a.id, 'Account', 'Driver waiting for a car', `${x.name} · ${a.companyName}`, x.at);
       if (a.status === 'ACTIVE' && a.endAsked) add('Fleet', a.id, 'building', 'Car owner asks to end the agreement', a.companyName, a.endAsked.at);
     }
     for (const r of board.reports) add('Fleet', r.id, 'alert', `${r.type === 'accident' ? 'Accident' : 'Fault'} on ${r.plate}`, r.driverName, r.at);
+    for (const x of board.closing) add('Fleet', x.contractId, 'Wallet', 'Deposit to return', `${x.driverName} · ${x.plate}`, x.endedAt);
     for (const c of board.cars) {
       for (const x of c.contract?.said ?? []) add('Fleet', c.id, 'Wallet', 'Driver says they have paid', `${c.driver.name} · ${c.plate}`, x.at);
+      if (c.contract?.given?.answer?.agreed === false) add('Fleet', c.id, 'car', 'Driver disagrees about the car', `${c.driver.name} · ${c.plate}`, c.contract.given.answer.at);
       if (c.contract?.notice) add('Fleet', c.id, 'Account', 'Driver wants to stop', `${c.driver.name} · ${c.plate}`, c.contract.notice.at);
     }
   }
@@ -50,7 +54,7 @@ function waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, 
   return out.sort((a, b) => b.urgent - a.urgent || b.at - a.at);
 }
 
-export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed }) {
+export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling }) {
   if (!/^\/v1\/admin\/(me|notifications)(\/|$)/.test(path)) return undefined;
   const who = session(req, 'admin');
   const route = `${req.method} ${path}`;
@@ -63,7 +67,7 @@ export function deskRoutes({ req, path, body, platform, fleet, accounts, trips, 
     const nameOf = (role, id) => (role === 'driver' ? platform.drivers.get(id)?.name : role === 'company' ? fleet.companies.get(id)?.name : accounts.byId(id)?.name) || 'Unnamed';
     const seenAt = staff.profile(who.id).seenAt ?? 0;
     // An open SOS stays unread until someone acknowledges it.
-    const all = waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, managed, nameOf }).map((x) => ({ ...x, unread: x.urgent || x.at > seenAt }));
+    const all = waitingFor(who, { platform, fleet, accounts, trips, documents, wallet, messaging, safety, managed, settling, nameOf }).map((x) => ({ ...x, unread: x.urgent || x.at > seenAt }));
     const pages = {};
     for (const x of all) pages[x.page] = (pages[x.page] ?? 0) + 1;
     return { unread: all.filter((x) => x.unread).length, total: all.length, pages, items: all.slice(0, LIST) };

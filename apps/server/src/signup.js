@@ -80,7 +80,7 @@ export function signUpSteps(driver, fleet, documents, requireDocuments) {
     steps.push({
       label: deposit ? `Pay the ₦${(deposit / 100).toLocaleString('en-NG')} deposit to ${company} and collect your car` : `${companyId ? company : 'The company'} approves you and gives you a car`,
       done: !!contract,
-      note: contract ? '' : application?.status === 'APPLIED' ? `Waiting for ${company}` : kind === 'find_car' ? '' : 'Choose another offer under “Work plans” below',
+      note: contract ? '' : application?.status === 'APPLIED' ? `Waiting for ${company}${application.answerBy ? `, who must answer by ${new Date(application.answerBy).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium' })}` : ''}` : application?.status === 'EXPIRED' ? `${company} did not answer in time. Choose another offer under “My car plan”` : kind === 'find_car' ? '' : 'Choose another offer under “Work plans” below',
     });
     const papers = docs.filter((d) => carDocs.includes(d.type));
     const waiting = requireDocuments && contract ? documents.missing('driver', driver.id) : [];

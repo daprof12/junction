@@ -55,7 +55,7 @@ Money rules:
 | FLT-10 | SOS shall reach operations and the driver's company | Yes (on screen only) |
 | FLT-11 | Emergency words to the assistant shall get the 112 message without calling the AI | Yes (English keywords) |
 | FLT-12 | The assistant shall only explain, never change records | Yes |
-| FLT-13 | Drivers shall confirm payments the company records, and dispute them | No |
+| FLT-13 | Drivers shall say what they paid, and pass a refused or unanswered payment to the desk | Yes |
 | FLT-14 | Company staff shall have separate logins and roles | No |
 | FLT-15 | Phone OTP for riders; NIN, licence, liveness and CAC checks through licensed vendors | No |
 | FLT-16 | Document uploads with expiry reminders | No |
@@ -64,7 +64,7 @@ Money rules:
 
 ## 5. Data added
 
-`company` (status, registration number) · `vehicle` (plate unique, status) · `plan` (type, amounts in kobo) · `application` (frozen terms) · `contract` (paid, commission, status) · `payment` (unique reference per contract) · `ticket` · `note` · `incident` · `audit`.
+`company` (status, registration number) · `vehicle` (plate unique, status) · `plan` (type, amounts in kobo) · `application` (frozen terms) · `contract` (paid, commission, status) · `payment` (unique reference per contract) · `ticket` · `note` · `incident` · `disagreement` (payment or deposit, both sides, decision) · `audit`.
 
 ## 6. Verification
 
@@ -383,7 +383,10 @@ flowchart LR
 | Process | Starts with | Answered by | The other side is told |
 |---|---|---|---|
 | Join | Owner or driver sends documents | Desk | Yes, with the reason if refused |
-| Get a car | Driver applies, or the desk proposes a car | Owner (desk for managed cars) | Yes. The driver's other applications close once one is approved |
+| Get a car | Driver applies, or the desk proposes a car | Owner (desk for managed cars), within 3 days | Yes. The driver's other applications close once one is approved |
+| Hand over or return the car | Owner records odometer, condition and photos | Driver signs, or says what is wrong | Yes |
+| Deposit | Owner settles it after the contract ends | Driver may ask the desk | Yes, with every figure and the reason |
+| Payment not agreed | Driver asks from the payment itself | Desk decides after reading both sides | Yes, both get the reason |
 | Pay | Driver says "I have paid", or the owner records it | Owner or finance staff | Yes. A claim counts for nothing until confirmed |
 | Fault or accident | Driver reports it | Owner (desk for managed cars) | Yes, with the answer |
 | Off the road | Owner, with a reason | – | The driver goes offline and sees why |
@@ -406,13 +409,33 @@ flowchart LR
 | No record of the car's condition when it changed hands | Odometer and condition at handover and return, seen by both |
 | Managed costs were one total | Each premium and repair is listed |
 | A car paid off by its driver stayed with the company | It leaves the fleet |
+| An application could wait for ever | The owner has 3 days from the day Junction has checked the driver. A reminder goes out in the last day, then the application closes and the driver may apply elsewhere |
+| Handover had no photos and no signature | Up to 8 photos from each side. The driver signs with their full name or says what is wrong. The owner can correct it until it is signed |
+| Returning a deposit was not recorded | Settled once: sent back (with the transfer reference), used for unpaid money, or kept with a reason |
+| A payment disagreement could not reach the desk | Drivers ask from the payment or deposit, at once if refused or after 3 days without an answer |
 
 ### Still open
 
-- An application has no deadline: an owner who never answers leaves the driver waiting until the driver withdraws or the desk closes it.
-- Handover has words and an odometer reading but no photos and no signature from the driver.
-- A deposit counts as money received. Returning one at the end of a contract is not recorded.
-- When an owner and driver disagree about a payment there is no way to pass it to the desk from the payment itself; they use Support.
+- A decision by the desk changes the records only. Nobody is made to send money, and there is no appeal inside the app.
+- The handover record is optional. A typed name is a simple signature, not a certified one.
 - An owner cannot see cars on a live map, only the area of a driver who is online.
 - Rent is recorded, not collected. Taking it from the driver's wallet needs the driver's consent and a licensed payment provider.
 - Statements are not sent on a schedule.
+
+## Deadlines, handover, deposits and disagreements (implemented)
+
+- **Answering a driver.** The 3 days start only when Junction has checked the driver, because the owner cannot approve before that.
+- **Handover record.** Changing a record clears the driver's earlier answer and asks them again. A signed record is locked. If the record changed while the driver was reading it, the signature is refused and they are shown the new one.
+- **Deposit.** Drive to own has nothing to return, because the deposit counts towards the car. Money used for unpaid rent is recorded as a payment.
+- **Disagreement.** An upheld payment counts as paid and is marked as decided by Junction. An upheld deposit asks the owner to send an amount and record it. If the desk asks for more than was kept, it means the first transfer never arrived, and that transfer is removed from the record. If the owner records the payment while the desk is still looking, the disagreement closes by itself.
+- **Cars we manage.** Our own team records, settles and answers. Someone other than the person who answered the driver should decide; the screen says so but the server does not enforce it.
+
+| Route | Who | Use |
+|---|---|---|
+| `POST /v1/company/contracts/{id}/handover` | Owner, manager | Record or correct (`when`: `given` or `returned`) |
+| `POST /v1/company/contracts/{id}/deposit` | Owner, finance | Settle the deposit |
+| `POST /v1/company/disagreements/{id}` | Owner, manager, finance | Give the owner's side |
+| `POST /v1/drivers/me/contracts/{id}/handover` | Driver | Sign, or say what is wrong |
+| `POST /v1/drivers/me/contracts/{id}/disagree` | Driver | Ask the desk about a payment or deposit |
+| `POST …/contracts/{id}/photos?for=…` | Either side | Add a photo to a record or disagreement |
+| `POST /v1/admin/disagreements/{id}` | Safety and support | Decide, with a reason |

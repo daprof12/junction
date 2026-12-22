@@ -35,6 +35,8 @@ export function areaFor(method, path) {
   // Files and support replies sit outside /v1/admin but are still desk work.
   if (path.startsWith('/v1/documents/')) return 'verify';
   if (path.startsWith('/v1/tickets/')) return 'safety';
+  // Photos of a car or a receipt serve two kinds of work, so the route itself checks which.
+  if (path.startsWith('/v1/contracts/')) return null;
   // Every team member has their own inbox and notifications.
   if (/^\/v1\/(inbox|push)(\/|$)|^\/v1\/me\/avatar(\/remove)?$/.test(path)) return null;
   if (!path.startsWith('/v1/admin/')) return 'staff';
@@ -42,7 +44,7 @@ export function areaFor(method, path) {
   const write = method !== 'GET';
   if (/^(me(\/(profile|key))?|notifications(\/read)?|overview|live)$/.test(rest)) return null;
   if (/^(review|documents|identity)(\/|$)/.test(rest)) return 'verify';
-  if (/^(incidents|disputes|trips)(\/|$)/.test(rest)) return 'safety';
+  if (/^(incidents|disputes|disagreements|trips)(\/|$)/.test(rest)) return 'safety';
   // Reading the list is open to two kinds of work, so the route itself checks which.
   if (/^signups(\/|$)/.test(rest)) return write ? 'fleet' : null;
   if (/^messages(\/|$)/.test(rest)) return 'messages';
@@ -51,7 +53,7 @@ export function areaFor(method, path) {
   if (rest === 'audit') return 'audit';
   if (rest === 'pricing') return write ? 'pricing' : null;
   if (rest.startsWith('partners') || rest.startsWith('integrations')) return 'partners';
-  if (/(payout|receipt|payments)$|\/bills\//.test(rest) || rest.startsWith('wallets')) return 'money';
+  if (/(payout|receipt|payments|deposit)$|\/bills\//.test(rest) || rest.startsWith('wallets')) return 'money';
   if (/^(fleet|vendors|matching)(\/|$)/.test(rest)) return write ? 'fleet' : 'fleet_view';
   return 'staff'; // anything new is closed to all but administrators until it is listed here
 }

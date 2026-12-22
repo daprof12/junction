@@ -140,9 +140,11 @@ export class Documents {
 
   // Photos and video of a company's car. Drivers see these before applying, so they stay until
   // the company removes them; the vehicle record keeps the reference.
-  saveCarMedia(companyId, bytes) {
+  // photosOnly: for a record two sides sign, or a receipt.
+  saveCarMedia(companyId, bytes, { photosOnly = false } = {}) {
     const mime = sniffMedia(bytes);
     const video = mime.startsWith('video/');
+    if (video && photosOnly) throw new AppError(400, 'bad_file', 'Add a JPEG or PNG photo');
     if (bytes.length > (video ? MAX_VIDEO_BYTES : MAX_BYTES)) throw new AppError(413, 'too_large', video ? 'The video must be 20 MB or smaller' : 'The photo must be 5 MB or smaller');
     const now = this.platform.now();
     const times = (this.recent.get(`car:${companyId}`) ?? []).filter((t) => now - t < 3_600_000);

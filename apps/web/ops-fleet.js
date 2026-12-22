@@ -1,6 +1,7 @@
 // Operations: the cars and drivers our team manages, and the insurers and workshops behind them.
 import { api, button, el, h2, naira, p, row } from '/common.js';
 import { planTerms, signUpRows } from '/widgets.js';
+import { SIDES, depositCard, depositForm, disagreementCard, recordCard, recordForm } from '/handover.js';
 import { badge, confirmed, day, facts, filterBar, footbar, headline, input, items, part, popup, select, step, tabbed, table, tableSection, tick, tiles, toast, withReason, words } from '/ops-ui.js';
 
 const numberInput = (label) => input(label, { type: 'number', min: 0, placeholder: '0' });
@@ -17,6 +18,29 @@ export async function fleetScreen(token, saved) {
     sheet.close();
     toast(done);
     await saved();
+  };
+  // Photos follow once the record exists. If one fails, the record itself is already saved.
+  const withPhotos = async (sheet, form, contractId, side, done) => {
+    let note = done;
+    try {
+      await form.pictures.send(token, `/v1/admin/fleet/contracts/${contractId}`, side);
+    } catch (e) {
+      note = `${done}. A photo was not sent: ${e.message}`;
+    }
+    sheet.close();
+    toast(note);
+    await saved();
+  };
+  const recordStep = (sheet, c, side) => {
+    const form = recordForm('', c[side], true);
+    return [...form.nodes, footbar(back(sheet), sheet.act('Save and ask the driver to sign', async () => {
+      await send(`fleet/contracts/${c.contractId}/handover`, { when: side, ...form.read() });
+      await withPhotos(sheet, form, c.contractId, side, 'Record saved');
+    }, 'primary'))];
+  };
+  const record = (sheet, c, side) => {
+    const edit = c[side]?.answer?.agreed ? null : step(sheet, c[side] ? 'Correct or add photos' : `Record the ${SIDES[side].toLowerCase()}`, () => recordStep(sheet, c, side), 'compact');
+    return recordCard(token, c, side, edit) ?? edit;
   };
   const act = (sheet, text, path, body, done, className = 'primary') => sheet.act(text, () => run(sheet, path, typeof body === 'function' ? body() : body, done), className);
   const back = (sheet) => button('Go back', sheet.pop);
@@ -54,10 +78,15 @@ export async function fleetScreen(token, saved) {
     }
     // The car the driver asked for comes first.
     const car = select('Car to give', [...a.freeCars].sort((m, n) => (n.id === x.vehicleId) - (m.id === x.vehicleId)).map((c) => [c.id, c.id === x.vehicleId ? `${c.plate} (they chose this)` : c.plate]));
-    return [facts(['Plan', x.title], ['Identity', x.verified ? 'Checked' : 'Not checked']), ...signUpRows(x.signUp),
-      a.freeCars.length ? car : p('Take over a free car first.', 'warn'), x.verified ? null : p('Their identity must be checked before they get a car.', 'warn'),
+    const form = recordForm('The car today');
+    return [x.answerBy ? p(`Answer by ${day(x.answerBy)}. After that the application closes.`, 'warn') : null, facts(['Plan', x.title], ['Identity', x.verified ? 'Checked' : 'Not checked']), ...signUpRows(x.signUp),
+      a.freeCars.length ? car : p('Take over a free car first.', 'warn'), x.verified ? null : p('Their identity must be checked before they get a car.', 'warn'), ...(a.freeCars.length && x.verified ? form.nodes : []),
       footbar(confirmed(sheet, 'Decline', { note: `${x.name} is told the application was not accepted.`, yes: 'Decline applicant' }, () => run(sheet, path, { approve: false }, `${x.name} declined`)),
-        a.freeCars.length && x.verified ? act(sheet, 'Approve and give car', path, () => ({ approve: true, vehicleId: car.value }), `${x.name} approved`) : null)];
+        a.freeCars.length && x.verified ? sheet.act('Approve and give car', async () => {
+          await send(path, { approve: true, vehicleId: car.value, handover: form.read() });
+          const now = form.pictures.any() ? (await api('/v1/admin/fleet', { token })).cars.find((c) => c.id === car.value) : null;
+          await withPhotos(sheet, form, now?.contract.contractId, 'given', `${x.name} approved`);
+        }, 'primary') : null)];
   };
 
   const handover = (sheet, v) => {
@@ -144,6 +173,21 @@ export async function fleetScreen(token, saved) {
       withReason(sheet, 'Not received', { note: 'The driver sees this reason.', reasons: ['Not in our account yet', 'The amount is different'] },
         (reason) => run(sheet, `fleet/contracts/${contract.contractId}/payments`, { refuse: true, ref: x.ref, reason }, 'The driver has been told'), 'compact'))));
 
+  // The contract is over; the deposit is still with us.
+  const deposit = (c) => popup(`${c.plate} · ${c.driverName}`, (sheet) => [headline('Contract over', badge('Deposit to settle', 'pending')), facts(['Ended', day(c.endedAt)], ['Driver owes', naira(c.arrearsKobo)]),
+    ...c.asked.map((x) => disagreementCard(token, x)), depositCard(c), record(sheet, c, 'returned'), record(sheet, c, 'given'),
+    footbar(step(sheet, c.deposit.state === 'owed' ? 'Record it as sent back' : 'Settle the deposit', () => depositForm(sheet, c, (body) => send(`fleet/contracts/${c.contractId}/deposit`, body), async () => { sheet.close(); toast('Deposit settled'); await saved(); }), 'primary'))]);
+
+  const endContract = (sheet, c) => {
+    const { contract } = c;
+    const form = recordForm('The car today');
+    return [p(`The driver’s contract for ${c.plate} ends today and the car becomes free. This cannot be undone.`), contract.deposit ? p(`Next, settle their deposit of ${naira(contract.deposit.amountKobo)}. It waits under Waiting for you.`, 'muted') : null, ...form.nodes,
+      footbar(back(sheet), sheet.act('End driver contract', async () => {
+        await send(`fleet/contracts/${contract.contractId}/end`, { returned: form.read() });
+        await withPhotos(sheet, form, contract.contractId, 'returned', 'Driver contract ended');
+      }, 'danger'))].filter(Boolean);
+  };
+
   const car = (c) => popup(`${c.plate} · ${c.model}`, (sheet) => {
     const { contract } = c;
     const partners = () => {
@@ -180,10 +224,9 @@ export async function fleetScreen(token, saved) {
         ['Insurance', [facts(['Cover', c.insured ? `Until ${day(c.policy.endsAt)}` : c.policy ? words(c.policy.status) : 'None'], c.insured ? ['Policy number', c.policy.policyNo] : null),
           el('div', { className: 'actions' }, step(sheet, 'Ask insurer for cover', cover, 'compact'), c.insured ? step(sheet, 'File a claim', claim, 'compact') : null),
           c.claims.length ? part('Claims', ...c.claims.map((x) => row(`${day(x.incidentAt)} · ${x.description}`, `${words(x.status)}${x.approvedKobo ? ` · ${naira(x.approvedKobo)}` : ''}`))) : null]],
-        ['Driver contract', contract ? [contract.notice ? p(`Wants to stop: ${contract.notice.reason}`, 'warn') : null, ...said(sheet, contract), ...planTerms(contract.terms), facts(['Driver owes', naira(contract.arrearsKobo)]),
+        ['Driver contract', contract ? [contract.notice ? p(`Wants to stop: ${contract.notice.reason}`, 'warn') : null, ...said(sheet, contract), ...contract.asked.map((x) => disagreementCard(token, x)), ...planTerms(contract.terms), facts(['Driver owes', naira(contract.arrearsKobo)]), depositCard(contract), record(sheet, contract, 'given'),
           el('div', { className: 'actions' }, step(sheet, 'Record a payment', payment, 'compact'),
-            confirmed(sheet, 'End contract', { note: `The driver’s contract for ${c.plate} ends today and the car becomes free. This cannot be undone.`, yes: 'End driver contract' },
-              () => run(sheet, `fleet/contracts/${contract.contractId}/end`, {}, 'Driver contract ended'), 'compact danger'))].filter(Boolean) : []]]),
+            step(sheet, 'End contract', () => endContract(sheet, c), 'compact danger'))].filter(Boolean) : []]]),
       footbar(step(sheet, 'Insurer and workshop', partners), c.job ? null : step(sheet, 'Send to workshop', sendToWorkshop, 'primary'))];
   });
 
@@ -199,6 +242,9 @@ export async function fleetScreen(token, saved) {
     ...d.reports.map((r) => ({ id: r.id, icon: 'alert', onclick: () => report(r), cells: [`${r.plate} · ${r.type}`, 'Driver report', r.driverName, badge('Open', 'bad')] })),
     ...waiting.map((a) => ({ id: a.id, icon: 'building', onclick: () => request(a), cells: [a.companyName, a.service === 'full' ? 'Asks for full management' : 'Asks for driver recruitment', a.contactName ?? '', badge('New', 'pending')] })),
     ...leaving.map((a) => ({ id: a.id, icon: 'building', onclick: () => agreement(a), cells: [a.companyName, 'Asks to end the agreement', a.contactName ?? '', badge('Open', 'pending')] })),
+    ...active.flatMap((a) => a.applications.map((x) => ({ id: x.id, icon: 'Account', onclick: () => popup(x.name, (sheet) => applicant(sheet, a, x)), cells: [x.name, 'Wants to drive', a.companyName, badge(x.answerBy ? `Answer by ${day(x.answerBy)}` : 'Open', 'pending')] }))),
+    ...d.closing.map((c) => ({ id: c.contractId, icon: 'Wallet', onclick: () => deposit(c), cells: [c.driverName, 'Deposit to settle', c.plate, badge('Open', 'pending')] })),
+    ...d.cars.filter((c) => c.contract?.given?.answer?.agreed === false).map((c) => ({ id: c.id, icon: 'car', onclick: () => car(c), cells: [c.driver.name, 'Disagrees about the car', c.plate, badge('Open', 'pending')] })),
     ...d.cars.filter((c) => c.contract?.said.length || c.contract?.notice).map((c) => ({ id: c.id, icon: 'Account', onclick: () => car(c), cells: [c.driver.name, c.contract.said.length ? 'Says they have paid' : 'Wants to stop driving', c.plate, badge('Open', 'pending')] }))];
 
   const cars = el('div');
@@ -220,7 +266,7 @@ export async function fleetScreen(token, saved) {
   return el('div', {},
     tiles([{ label: 'New requests', value: waiting.length, icon: 'building', alert: waiting.length > 0 }, { label: 'Driver reports', value: d.reports.length, icon: 'alert', alert: d.reports.length > 0 },
       { label: 'Car owners', value: active.length, icon: 'people' }, { label: 'Cars with our team', value: d.cars.length, icon: 'car' }]),
-    tableSection('Waiting for you', ['Item', 'What it is', 'From', 'Status'], work, 'Nothing waiting. New requests from car owners and reports from drivers show here.'),
+    tableSection('Waiting for you', ['Item', 'What it is', 'From', 'Status'], work, 'Nothing waiting. Requests from car owners, new drivers and deposits show here.'),
     tableSection('Car owners', ['Owner', 'Service', '#To do', 'Status'], [...offered, ...active, ...closing].map((a) => ({
       id: a.id, icon: 'building', onclick: () => (a.status === 'OFFERED' ? request(a) : agreement(a)),
       cells: [a.companyName, a.service === 'full' ? 'Full management' : 'Recruitment only', a.applications.length + a.toHandOver.length, a.status === 'ENDED' ? badge('Ended') : a.status === 'OFFERED' ? badge('Waiting for the owner', 'pending') : badge('Active', 'approved')],

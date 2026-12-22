@@ -5,7 +5,9 @@ import { AppError } from './domain.js';
 // What each staff role may change. Everyone on the team may view.
 export function staffMay(staffRole, path) {
   if (staffRole === 'owner') return true;
-  if (/\/payments$|\/awards\/[\w-]+\/pay$/.test(path)) return staffRole === 'finance';
+  if (/\/(payments|deposit)$|\/awards\/[\w-]+\/pay$/.test(path)) return staffRole === 'finance';
+  // Money questions, so whoever keeps the books may answer them too.
+  if (/^\/v1\/company\/(disagreements\/|contracts\/[\w-]+\/photos)/.test(path)) return ['finance', 'manager'].includes(staffRole);
   if (path.startsWith('/v1/company/staff')) return false;
   return staffRole === 'manager';
 }

@@ -67,3 +67,10 @@ The key the server prints is the owner key, for first setup and recovery. In pro
 A suspended rider cannot book but keeps history, support and SOS. A suspended driver goes offline and gets no offers; a trip already accepted is finished. Suspension follows the phone number, so re-registering does not lift it.
 
 Not yet in place: two-factor sign-in for staff, and key expiry.
+
+## Contract photos, signatures and decisions (implemented)
+
+- Handover and receipt photos can be opened only by the driver and company of that contract, and by desk staff who may see fleets or safety. The company role must be finance or manager.
+- The app makes each photo smaller before sending it, which also removes the place and time stored inside it. The server does not remove these itself, so a photo sent straight to the API keeps them.
+- Signing checks the typed name against the driver's account and keeps the name, the time and the version signed. It proves the signed-in account agreed, not who held the phone.
+- Payment and deposit decisions need a reason and the safety area. Each is written to the audit log with the person who made it.

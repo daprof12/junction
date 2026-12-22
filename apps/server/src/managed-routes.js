@@ -2,7 +2,7 @@
 // Returns undefined when the path is not one of these.
 import { AppError } from './domain.js';
 
-export async function managedRoutes({ req, path, body, managed, vendors, session, tokenFor }) {
+export async function managedRoutes({ req, path, body, managed, vendors, settling, session, tokenFor }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -35,7 +35,12 @@ export async function managedRoutes({ req, path, body, managed, vendors, session
     if ((m = match('POST', /^\/v1\/admin\/fleet\/companies\/([\w-]+)\/plans$/))) return managed.addPlan(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/applications\/([\w-]+)$/))) return managed.application(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? managed.refuseDriverPayment(m[1], body) : managed.driverPayment(m[1], body);
-    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/end$/))) return managed.endContract(m[1]);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/end$/))) return managed.endContract(m[1], body);
+    // Cars we run: our team stands where the company would.
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/(handover|deposit)$/))) {
+      const { companyId } = managed.contract(m[1]);
+      return m[2] === 'handover' ? settling.record(companyId, m[1], body) : settling.settleDeposit(companyId, m[1], body);
+    }
     throw new AppError(404, 'not_found', 'Not found');
   }
 

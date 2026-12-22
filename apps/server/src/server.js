@@ -36,6 +36,7 @@ import { createOwnerReport } from './owner-report.js';
 import { areaOfPoint } from './regions.js';
 import { createMessaging } from './messaging.js';
 import { createSafety } from './safety.js';
+import { createSettling } from './settling.js';
 import { createSignUps } from './signups.js';
 import { inboxRoutes } from './inbox-routes.js';
 import { deskRoutes } from './desk-routes.js';
@@ -66,7 +67,7 @@ const STATIC = {
   '/rider.js': ['rider.js', 'text/javascript'], '/driver.js': ['driver.js', 'text/javascript'],
   '/company': ['company.html', 'text/html'], '/admin': ['admin.html', 'text/html'],
   '/company.js': ['company.js', 'text/javascript'], '/admin.js': ['admin.js', 'text/javascript'],
-  '/widgets.js': ['widgets.js', 'text/javascript'],
+  '/widgets.js': ['widgets.js', 'text/javascript'], '/handover.js': ['handover.js', 'text/javascript'],
   '/map.js': ['map.js', 'text/javascript'],
   '/car.js': ['car.js', 'text/javascript'],
   '/icons.js': ['icons.js', 'text/javascript'],
@@ -147,7 +148,8 @@ export function createApp({
   const safety = createSafety({ platform, fleet, accounts, documents, phoneOf: staff.phoneOf });
   messaging ??= createMessaging({ platform, fleet, accounts, staff, managed });
   const signUps = createSignUps({ platform, fleet, documents, requireDocuments, accounts, managed, matching, messaging });
-  createNews({ platform, fleet, managed, staff, messaging });
+  const settling = createSettling({ platform, fleet, phoneOf: staff.phoneOf });
+  createNews({ platform, fleet, managed, staff, messaging, settling });
   const owner = createOwnerReport({ platform, fleet, campaigns, managed });
   const vendorDesk = createVendorDesk(managed, fleet, platform);
   const users = createUsers({ platform, accounts, staff, documents, fleet, trips, wallet });
@@ -360,6 +362,20 @@ export function createApp({
       fleet.activity.push({ companyId, by: 'API', action: 'api car photo', at: platform.now() });
       return { mediaId: item.id, mime: item.mime, view: item.view ?? '' };
     }
+    // Photos of a car when it changes hands, or of a receipt, from either side or from our fleet team.
+    if (req.method === 'POST' && (upload = path.match(/^\/v1\/(company|drivers\/me|admin\/fleet)\/contracts\/([\w-]+)\/photos$/))) {
+      const role = { company: 'company', 'drivers/me': 'driver', 'admin/fleet': 'admin' }[upload[1]];
+      const who = session(req, role);
+      if (role === 'company') {
+        if (!staffMay(who.staffRole, path)) throw new AppError(403, 'forbidden', 'Your role cannot upload photos');
+        managed.assertOwnerMay(who.id, path, {});
+      }
+      const contract = role === 'admin' ? managed.contract(upload[2]) : role === 'driver' ? settling.forDriver(who.id, upload[2]) : settling.forCompany(who.id, upload[2]);
+      const bytes = await readFileBody(req);
+      const photo = settling.addPhoto(role === 'driver' ? 'driver' : 'company', contract, query.get('for') ?? '', () => documents.saveCarMedia(`${role}:${who.id}`, bytes, { photosOnly: true }));
+      logStaff(req, path);
+      return photo;
+    }
     if (path === '/v1/me/avatar') {
       const who = session(req, 'rider', 'driver', 'admin');
       if (req.method === 'POST') {
@@ -409,6 +425,7 @@ export function createApp({
 
     platform.tick();
     pool.tick();
+    fleet.tick();
 
     const trackCode = req.headers['x-track-code'];
     const together = await poolRoutes({ req, path, body, platform, pool, session, mac, safeEqual, trackCode });
@@ -427,9 +444,9 @@ export function createApp({
     const money = await walletRoutes({ req, path, body, wallet, paystack, platform, fleet, accounts, session, save, documents, baseUrl: publicUrl || `http://${req.headers.host}` });
     if (money !== undefined) return money;
     let mark = fleet.audit.length;
-    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed }));
+    const desk = await signed(mark, deskRoutes({ req, path, body, platform, fleet, accounts, trips, documents, wallet, messaging, staff, session, tokenFor, safety, managed, settling }));
     if (desk !== undefined) return desk;
-    const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, session, tokenFor }));
+    const team = await signed(mark, managedRoutes({ req, path, body, managed, vendors: vendorDesk, settling, session, tokenFor }));
     if (team !== undefined) return team;
 
     const person = await profileRoutes({ req, path, body, platform, fleet, accounts, documents, session, places: PLACES, messaging, safety });
@@ -453,7 +470,7 @@ export function createApp({
     if (own !== undefined) return own;
 
     mark = fleet.audit.length;
-    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed }));
+    const extra = await signed(mark, fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling }));
     if (extra !== undefined) {
       logStaff(req, path);
       return extra;
@@ -557,6 +574,13 @@ export function createApp({
         const file = documents.open(who.role, who.id, m[1]);
         res.writeHead(200, { ...HEADERS, 'content-type': file.mime, 'content-disposition': 'attachment' });
         return res.end(file.bytes);
+      }
+      if (req.method === 'GET' && (m = path.match(/^\/v1\/contracts\/([\w-]+)\/photos\/([\w-]+)$/))) {
+        const who = session(req, 'driver', 'company', 'admin');
+        if (who.role === 'admin' && !who.areas.includes('fleet_view') && !who.areas.includes('safety')) throw new AppError(403, 'forbidden', 'Your role cannot do this');
+        const photo = settling.photo(who.role, who.id, m[1], m[2]);
+        res.writeHead(200, { ...HEADERS, 'content-type': photo.mime, 'content-disposition': 'attachment' });
+        return res.end(documents.files.get(photo.id));
       }
       // A company's logo is public: it is painted on its cars on every rider's map.
       if (req.method === 'GET' && (m = path.match(/^\/v1\/brands\/([\w-]+)\/logo$/))) {
@@ -662,6 +686,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     messaging.watch(notified);
     platform.tick();
     pool.tick();
+    fleet.tick();
     if (demo) runBots(platform, pool);
     hub.deliver().catch((e) => console.error(e));
     integrations.deliver().catch((e) => console.error(e));

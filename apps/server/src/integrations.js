@@ -9,7 +9,7 @@ import { sign } from './partners.js';
 const MAX_EVENTS = 300; // kept per company
 const MAX_TRIES = 6;
 const PER_MINUTE = 120;
-export const EVENT_TYPES = ['application.received', 'contract.started', 'contract.ended', 'payment.recorded', 'vehicle.added', 'vehicle.removed', 'trip.completed', 'ping'];
+export const EVENT_TYPES = ['application.received', 'application.expired', 'contract.started', 'contract.ended', 'payment.recorded', 'vehicle.added', 'vehicle.removed', 'trip.completed', 'ping'];
 
 const sha = (s) => createHash('sha256').update(s).digest();
 const privateAddress = (ip) => /^(0\.|10\.|127\.|169\.254\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)/.test(ip)
@@ -54,6 +54,7 @@ export class Integrations {
     };
     const contract = (c) => ({ contractId: c.id, driverId: c.driverId, vehicleId: c.vehicleId, type: c.terms.type, status: c.status });
     after('apply', (a) => this.emit(a.companyId, 'application.received', { applicationId: a.id, planId: a.planId, driverId: a.driverId }));
+    after('expire', (a) => this.emit(a.companyId, 'application.expired', { applicationId: a.id, planId: a.planId, driverId: a.driverId }));
     after('decide', (c, [companyId, , body]) => body.approve && this.emit(companyId, 'contract.started', contract(c)));
     after('endContract', (s, [companyId, contractId]) => this.emit(companyId, 'contract.ended', contract(this.fleet.contracts.get(contractId))));
     after('recordPayment', (s, [companyId, contractId], before) => {

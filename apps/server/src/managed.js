@@ -445,7 +445,7 @@ export class Managed {
   }
 
   // Full service: we decide and assign. Recruitment only: we screen, the company decides.
-  application(applicationId, { screen, note, approve, vehicleId }) {
+  application(applicationId, { screen, note, approve, vehicleId, handover }) {
     const application = find(this.fleet.applications, applicationId, 'Application');
     const a = this.#active(application.companyId);
     if (a.service === 'recruitment') {
@@ -453,35 +453,35 @@ export class Managed {
       application.screening = { verdict: screen, note: text(note, 'Note', 300), at: this.now() };
     } else {
       if (approve) this.car(vehicleId);
-      this.fleet.decide(application.companyId, applicationId, { approve: !!approve, vehicleId });
+      this.fleet.decide(application.companyId, applicationId, { approve: !!approve, vehicleId, handover });
     }
     this.#log('operations', 'reviewed a driver application for', 'company', application.companyId);
     return application;
   }
 
-  #managedContract(contractId) {
+  contract(contractId) {
     const contract = find(this.fleet.contracts, contractId, 'Contract');
     this.car(contract.vehicleId);
     return contract;
   }
 
   driverPayment(contractId, body) {
-    const contract = this.#managedContract(contractId);
+    const contract = this.contract(contractId);
     const result = this.fleet.recordPayment(contract.companyId, contractId, body);
     this.#log('operations', 'recorded a driver payment for', 'company', contract.companyId, String(body.ref));
     return result;
   }
 
   refuseDriverPayment(contractId, body) {
-    const contract = this.#managedContract(contractId);
+    const contract = this.contract(contractId);
     const result = this.fleet.refusePayment(contract.companyId, contractId, body);
     this.#log('operations', 'could not find a driver payment for', 'company', contract.companyId, String(body.ref));
     return result;
   }
 
-  endContract(contractId) {
-    const contract = this.#managedContract(contractId);
-    const result = this.fleet.endContract(contract.companyId, contractId);
+  endContract(contractId, { returned } = {}) {
+    const contract = this.contract(contractId);
+    const result = this.fleet.endContract(contract.companyId, contractId, { returned });
     this.#log('operations', 'ended a driver contract for', 'company', contract.companyId);
     return result;
   }
@@ -544,8 +544,9 @@ export class Managed {
       if (since === undefined) continue;
       for (const x of c.payments) if (x.at >= since && x.at <= until) collected += x.amountKobo;
       if (c.startedAt >= since && c.startedAt <= until) collected += c.terms.depositKobo;
+      for (const x of this.fleet.depositOut(c)) if (x.at >= since && x.at <= until) collected -= x.kobo;
     }
-    const fee = Math.floor((collected * agreement.feeBps) / 10000);
+    const fee = Math.floor((Math.max(0, collected) * agreement.feeBps) / 10000);
     const costs = agreement.costsBy === 'owner'
       ? [...this.bills.values()].filter((b) => b.agreementId === agreement.id).reduce((n, b) => n + b.amountKobo, 0) : 0;
     const payments = this.payouts.get(agreement.id) ?? [];
@@ -641,13 +642,16 @@ export class Managed {
           ? data.vehicles.filter((v) => !v.managed && ['AVAILABLE', 'ASSIGNED'].includes(v.status)).map((v) => ({ id: v.id, plate: v.plate, model: v.model })) : [],
         freeCars: data.vehicles.filter((v) => v.managed && v.status === 'AVAILABLE').map((v) => ({ id: v.id, plate: v.plate })),
         plans: data.plans.filter((x) => x.open).map((x) => ({ id: x.id, title: x.title })),
-        applications: a.status === 'ACTIVE' ? data.applications.map((x) => ({ id: x.id, name: x.driver.name, verified: x.driver.verified, title: x.terms.title, screening: x.screening, signUp: x.driver.signUp, vehicleId: x.vehicleId })) : [],
+        applications: a.status === 'ACTIVE' ? data.applications.map((x) => ({ id: x.id, name: x.driver.name, verified: x.driver.verified, title: x.terms.title, screening: x.screening, signUp: x.driver.signUp, vehicleId: x.vehicleId, at: x.at, answerBy: x.answerBy ?? null })) : [],
       };
     });
     return {
       agreements,
       cars: this.#cars().map((v) => this.#carView(v)).sort((a, b) => b.flags.length - a.flags.length),
       reports: [...this.reports.values()].filter((r) => r.status === 'NEW').map((r) => ({ ...r, plate: this.fleet.vehicles.get(r.vehicleId)?.plate, driverName: this.platform.drivers.get(r.driverId)?.name })),
+      // Contracts that are over but not finished: a deposit to send back.
+      closing: [...this.fleet.contracts.values()].filter((c) => c.status === 'ENDED' && this.fleet.vehicles.get(c.vehicleId)?.managed && ['due', 'owed'].includes(this.fleet.depositOf(c)?.state))
+        .map((c) => ({ ...this.fleet.statement(c), driverName: this.platform.drivers.get(c.driverId)?.name })),
       bills: [...this.bills.values()].filter((b) => !b.paidAt).map((b) => this.billView(b)).sort((a, b) => a.dueAt - b.dueAt),
       vendors: this.vendorList(),
     };

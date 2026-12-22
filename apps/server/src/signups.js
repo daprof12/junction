@@ -40,7 +40,7 @@ export function createSignUps({ platform, fleet, documents, requireDocuments, ac
         : { stage: 'company', by: 'company', note: `${companyName(application.companyId)} decides and hands over the car` };
     }
     if (d.hasVehicle) return contract?.status === 'COMPLETED' ? { stage: 'owner', by: '', note: 'Paid in full. The car is theirs.' } : waiting ? { stage: 'papers', by: waiting.by, note: waiting.labels.join(', ') } : { stage: 'driving', by: '', note: '' };
-    const why = contract ? 'Their last agreement ended' : application?.status === 'DECLINED' ? `${companyName(application.companyId)} declined them` : application?.status === 'WITHDRAWN' ? 'Their application was closed' : 'Has no car yet';
+    const why = contract ? 'Their last agreement ended' : application?.status === 'DECLINED' ? `${companyName(application.companyId)} declined them` : application?.status === 'EXPIRED' ? `${companyName(application.companyId)} did not answer in time` : application?.status === 'WITHDRAWN' ? 'Their application was closed' : 'Has no car yet';
     return { stage: 'match', by: 'junction', note: `${why}. Offer them a car.` };
   }
 
@@ -56,6 +56,7 @@ export function createSignUps({ platform, fleet, documents, requireDocuments, ac
       id: d.id, name: d.name, asked, way: live && deal ? WAY_OF[deal.terms.type] : asked,
       ...progress(d, contract, application, money),
       since: deal?.startedAt ?? deal?.at ?? application?.at ?? accounts.forSubject('driver', d.id)?.createdAt ?? 0,
+      answerBy: application?.status === 'APPLIED' ? application.answerBy ?? null : null,
       verified: d.verified, wants: d.vehicleClass, plate: d.plate, signUp: d.onboarding ?? null,
       company: deal ? { id: deal.companyId, name: companyName(deal.companyId) } : null,
       terms: deal?.terms ?? null, agreed: deal ? deal.agreed ?? { version: null, at: deal.at ?? deal.startedAt } : null,

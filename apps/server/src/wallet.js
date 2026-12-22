@@ -90,9 +90,9 @@ export class Wallet {
 
   // Our share of rent or instalments a company records receiving. Salary is money going out.
   #paymentFee(contract, kobo) {
-    if (contract.terms.type === 'salary' || this.managed?.isManagedDriver(contract.driverId)) return 0;
+    if (contract.terms.type === 'salary' || this.fleet.vehicles.get(contract.vehicleId)?.managed) return 0;
     // Our part of a share of fares was taken when each trip ended, so handing over that share is not charged again.
-    const charged = Math.min(kobo, Math.max(0, contract.commissionKobo - (contract.paidKobo - kobo)));
+    const charged = Math.min(kobo, Math.max(0, contract.commissionKobo - (contract.paidKobo - (contract.terms.depositKobo ?? 0) - kobo)));
     return Math.floor(((kobo - charged) * this.companyFeeBps) / 10000);
   }
 

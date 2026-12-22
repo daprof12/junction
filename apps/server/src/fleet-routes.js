@@ -3,7 +3,7 @@
 import { AppError } from './domain.js';
 import { checkAccepted, workTerms } from './work-terms.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed, settling }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -25,6 +25,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
         incidents: may('safety') ? safety.list() : [],
         // What a company and its driver say to each other is not a request to us.
         tickets: may('safety') ? [...fleet.tickets.values()].filter((t) => !t.direct) : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
+        disagreements: may('safety') ? settling.queue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };
     }
@@ -73,6 +74,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       return record;
     }
     if ((m = match('POST', /^\/v1\/admin\/disputes\/([\w-]+)$/))) return trips.resolveDispute(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/disagreements\/([\w-]+)$/))) return settling.decide(m[1], body, who.name);
     if ((m = match('POST', /^\/v1\/admin\/documents\/([\w-]+)$/))) {
       const doc = documents.review(m[1], body.approve === true, body.reason);
       fleet.audit.push({ action: doc.status.toLowerCase(), kind: 'document', id: doc.id, reason: doc.reason, at: platform.now() });
@@ -140,6 +142,9 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     if ((m = match('POST', /^\/v1\/company\/applications\/([\w-]+)$/))) return fleet.decide(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? fleet.refusePayment(id, m[1], body) : fleet.recordPayment(id, m[1], body);
     if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/handover$/))) return settling.record(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/deposit$/))) return settling.settleDeposit(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/disagreements\/([\w-]+)$/))) return settling.answer(id, m[1], body);
   }
 
   if (route === 'GET /v1/work-terms') return workTerms();
@@ -163,6 +168,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
   }
   if ((m = match('POST', /^\/v1\/drivers\/me\/applications\/([\w-]+)\/withdraw$/))) return fleet.withdraw(session(req, 'driver').id, m[1]);
   if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/paid$/))) return fleet.sayPaid(session(req, 'driver').id, m[1], body);
+  if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/handover$/))) return settling.confirm(session(req, 'driver').id, m[1], body);
+  if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/disagree$/))) return settling.ask(session(req, 'driver').id, m[1], body);
   if (route === 'POST /v1/drivers/me/notice') {
     const { id } = session(req, 'driver');
     return body.cancel === true ? fleet.cancelNotice(id) : fleet.giveNotice(id, body);
@@ -170,7 +177,7 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
   if (route === 'GET /v1/drivers/me/work') {
     const { id } = session(req, 'driver');
     return {
-      contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => ({ ...fleet.statement(c), managed: managed.isManagedDriver(id) && c.status === 'ACTIVE' })),
+      contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => ({ ...fleet.statement(c), managed: !!fleet.vehicles.get(c.vehicleId)?.managed })),
       applications: [...fleet.applications.values()].filter((a) => a.driverId === id),
     };
   }

@@ -12,6 +12,7 @@ import { tripsPage } from '/trips.js';
 import { earningsPage } from '/earnings.js';
 import { agreedText, agreeTo, loadTerms, planCard, termsLink } from '/plans.js';
 import { cameBack } from '/wallet.js';
+import { ANSWER_DAYS, SIDES, askForm, canAsk, depositCard, disagreementCard, recordCard, signForm } from '/handover.js';
 import { checkbox, mapsLink, needsText, parcelMedia, planTerms, raiseSos, WAYS, helpMenu, openSupport } from '/widgets.js';
 import { documentNotices, headerTools, openConversation, pushOff, supportNotices } from '/messaging.js';
 
@@ -27,7 +28,8 @@ const riderCalls = new Map(); // one per passenger on a shared ride
 let terms = null; // the standard terms for rented and drive-to-own cars
 let skipped = null; // a passenger the driver chose not to rate
 let tools = null; // messages and notifications in the header
-let extra = { docs: [], tickets: [], car: null, campaigns: [] }; // what the bell needs beyond the driver's own state
+let myName = ''; // as on the account, for signing
+let extra = { docs: [], tickets: [], car: null, campaigns: [], work: [] }; // what the bell needs beyond the driver's own state
 const rows = {}; // menu rows the bell can open
 
 // Shows the driver where they are, and the pickup and drop-off of the job in front of them.
@@ -149,6 +151,7 @@ const shared = {
 };
 
 function show(s) {
+  myName = s.driver.name;
   const d = s.driver;
   // The area picker follows the driver: a finished trip leaves them somewhere new.
   if (d.lat != null && places.length && lastAt !== `${d.lat},${d.lng}`) {
@@ -255,6 +258,11 @@ function notices(s) {
   if (s.needsContact) add('contact', 'phone', 'Add an emergency contact', 'Someone our safety team can call if there is an SOS', () => driverContact(token, refresh).catch((e) => ($('error').textContent = e.message)));
   if (extra.car?.service?.overdue) add(`service:${extra.car.plate}:${extra.car.service.dueAt}`, 'car', 'Your car is due for service', 'Our team will book it', () => rows.car.click());
   if (extra.car?.offRoad) add(`offroad:${extra.car.offRoad.at}`, 'wrench', `${extra.car.plate} is off the road`, extra.car.offRoad.reason, () => rows.car.click());
+  for (const c of extra.work) {
+    const plan = () => rows.plan.click();
+    for (const side of ['given', 'returned']) if (c[side] && !c[side].answer) add(`sign:${c.contractId}:${side}:${c[side].version ?? 1}`, 'car', `Check how ${c.plate} was recorded`, side === 'given' ? 'When you got the car. Sign it or say what is wrong' : 'When you returned the car. Sign it or say what is wrong', plan);
+    for (const x of canAsk.refused(c)) add(`refused:${c.contractId}:${x.ref}`, 'Wallet', `${naira(x.amountKobo)} was not received`, `${x.reason}. If you did pay, ask us to look`, plan);
+  }
   if (s.unrated && s.unrated.id !== skipped) add(`rate:${s.unrated.id}`, 'Account', 'Rate your passenger', `Trip to ${s.unrated.to}`, home);
   for (const c of extra.campaigns) {
     const reached = c.rewardType === 'target' && c.count >= c.targetTrips;
@@ -267,9 +275,9 @@ function notices(s) {
 async function loadExtra() {
   if (!token) return;
   const get = (path, pick, old) => api(path, { token }).then(pick).catch(() => old);
-  const [docs, tickets, car, campaigns] = await Promise.all([
-    get('/v1/documents', (x) => x, extra.docs), get('/v1/tickets', (x) => x, extra.tickets), get('/v1/drivers/me/car', (x) => x.car, extra.car), get('/v1/drivers/me/campaigns', (x) => x.campaigns, extra.campaigns)]);
-  extra = { docs, tickets, car, campaigns };
+  const [docs, tickets, car, campaigns, work] = await Promise.all([
+    get('/v1/documents', (x) => x, extra.docs), get('/v1/tickets', (x) => x, extra.tickets), get('/v1/drivers/me/car', (x) => x.car, extra.car), get('/v1/drivers/me/campaigns', (x) => x.campaigns, extra.campaigns), get('/v1/drivers/me/work', (x) => x.contracts, extra.work)]);
+  extra = { docs, tickets, car, campaigns, work };
 }
 
 // The company's own messages, answered in the same place.
@@ -310,11 +318,23 @@ function contractActions(s, again) {
       }, 'danger'));
   };
   const active = s.status === 'ACTIVE';
+  const team = s.managed ? 'Our fleet team' : s.companyName;
+  // Opens a pop-up whose form comes from handover.js, and draws the page again when it is done.
+  const open = (title, build) => {
+    const box = modal(title, again);
+    box.show(title, ...build(box, () => box.close()));
+  };
+  const ask = (about, className = 'compact') => button('Ask Junction to look', () => open('Ask Junction to look', (box, done) => askForm(box, token, s, about, done)), className);
+  const sign = (side) => recordCard(token, s, side, s[side].answer?.agreed ? null : button(s[side].answer ? 'Look again' : 'Check and sign', () => open(SIDES[side], (box, done) => signForm(box, token, s, side, myName, done)), 'compact primary'));
+  const silent = canAsk.unanswered(s);
   return [
-    ...s.said.map((x) => row(`You said you paid · ${x.ref}`, `${naira(x.amountKobo)}, waiting`)),
+    ...s.said.map((x) => el('div', {}, row(`You said you paid · ${x.ref}`, `${naira(x.amountKobo)}, waiting`), silent.includes(x) ? p(`${team} has not answered for ${ANSWER_DAYS} days.`, 'muted') : null, silent.includes(x) ? ask({ kind: 'payment', ref: x.ref }) : null)),
+    ...canAsk.refused(s).map((x) => el('section', { className: 'record' }, el('div', { className: 'itemhead' }, el('strong', { textContent: `${naira(x.amountKobo)} · ${x.ref}` }), el('span', { className: 'badge bad', textContent: 'Not received' })),
+      p(`${team} said: ${x.reason}`), ask({ kind: 'payment', ref: x.ref }))),
+    ...s.asked.toReversed().map((x) => disagreementCard(token, x)),
+    depositCard(s, canAsk.deposit(s) ? ask({ kind: 'deposit' }) : null),
     s.notice ? p(`You asked to stop: ${s.notice.reason}. Arrange a time to hand the car back.`, 'warn') : null,
-    s.given ? row('Car when you got it', `${s.given.odometerKm.toLocaleString('en-NG')} km · ${s.given.condition}`) : null,
-    s.returned ? row('Car when returned', `${s.returned.odometerKm.toLocaleString('en-NG')} km · ${s.returned.condition}`) : null,
+    s.returned ? sign('returned') : null, s.given ? sign('given') : null,
     pays && (active || s.arrearsKobo) ? button('I have paid', paid, 'primary') : null,
     active && s.companyPhone ? el('a', { className: 'button', href: `tel:${s.companyPhone}`, textContent: `Call ${s.companyName}` }) : null,
     active ? (s.notice ? button('I changed my mind, keep driving', async () => { await post('/v1/drivers/me/notice', { cancel: true }); await again(); }) : button('Ask to stop driving this car', stop, 'link')) : null];
@@ -325,7 +345,11 @@ async function loadWork(box) {
   const date = (t) => new Date(t).toLocaleDateString('en-NG', { timeZone: 'Africa/Lagos', dateStyle: 'medium' });
   const salary = (s) => s.terms.type === 'salary';
   const statements = work.contracts.sort((a, b) => b.startedAt - a.startedAt).map((s) => el('div', {}, planCard(s,
-    row(salary(s) ? 'Salary paid to you' : 'Charged so far', naira(salary(s) ? s.paidKobo : s.chargedKobo)), salary(s) ? null : row('Paid so far', naira(s.paidKobo)), row('Started', date(s.startedAt)), s.endedAt ? row('Ended', date(s.endedAt)) : null, ...contractActions(s, () => loadWork(box)),
+    row(salary(s) ? 'Salary paid to you' : 'Charged so far', naira(salary(s) ? s.paidKobo : s.chargedKobo)), salary(s) ? null : row('Paid so far', naira(s.paidKobo)), row('Started', date(s.startedAt)), s.endedAt ? row('Ended', date(s.endedAt)) : null, ...contractActions(s, () => {
+      // A pop-up takes the place of this one, so the page is opened again behind it.
+      loadExtra();
+      rows.plan.click();
+    }),
       s.status === 'ACTIVE' ? tickets.filter((t) => t.direct && t.subject.endsWith(s.companyName)).slice(-1).map((t) => button(`Messages with ${s.companyName}`, () => talkToCompany(t)))[0] : null),
   el('details', { className: 'card' }, el('summary', { textContent: 'Payments recorded' }),
     ...(s.payments.length ? s.payments.toReversed().map((x) => row(`${date(x.at)} · ${x.ref}`, naira(x.amountKobo))) : [p(s.terms.depositKobo ? 'Only the deposit so far.' : 'None yet.', 'muted')])),
@@ -336,7 +360,8 @@ async function loadWork(box) {
     const agree = agreeTo(plan.type, terms);
     const mine = work.applications.find((a) => a.planId === plan.id && a.status === 'APPLIED');
     return card(h2(plan.title), p(plan.companyName, 'muted'), p(plan.description), ...planTerms(plan),
-      mine ? p('Applied. Waiting for the company.', 'warn') : agree.node,
+      mine ? p(mine.answerBy ? `Applied. ${plan.companyName} must answer by ${date(mine.answerBy)}. If they do not, you can apply elsewhere.` : 'Applied. The company can answer once Junction has checked you.', 'warn') : agree.node,
+      !mine && work.applications.some((a) => a.planId === plan.id && a.status === 'EXPIRED') ? p('They did not answer in time when you applied before.', 'muted') : null,
       mine ? button('Withdraw my application', async () => {
         await api(`/v1/drivers/me/applications/${mine.id}/withdraw`, { method: 'POST', token });
         await loadWork(box);
@@ -465,8 +490,8 @@ function panels() {
   loadCar(car, el('div')).catch(() => {});
   rows.car = car;
   rows.bonus = screenRow({ icon: 'Wallet', label: 'Bonuses and campaigns', hint: 'Extra money you can earn', build: screen(loadBonuses) });
-  $('extra').replaceChildren(menu('More', car, rows.bonus,
-    screenRow({ icon: 'doc', label: 'My car plan', hint: 'Company cars on offer, your payments and terms', build: screen(loadWork) })));
+  rows.plan = screenRow({ icon: 'doc', label: 'My car plan', hint: 'Company cars on offer, your payments and terms', build: screen(loadWork) });
+  $('extra').replaceChildren(menu('More', car, rows.bonus, rows.plan));
 }
 
 async function refresh() {

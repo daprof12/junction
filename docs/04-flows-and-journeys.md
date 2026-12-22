@@ -224,3 +224,15 @@ Each company has a Trips page showing trips its drivers made while holding its c
 **Money out:** the person confirms a bank account (the bank returns the account name, which must match the name on their NIN). Only Paystack's recipient code and the last four digits are stored. Finance presses **Pay with Paystack**. If Paystack does not answer, the withdrawal stays on hold until checked, so it is not sent twice. A failed transfer returns to the queue; one the bank sends back is credited to the wallet.
 
 **Still to do:** run it with a real test key; confirm webhook event names and the signature against Paystack's documentation (their site blocked automated reading); decide who bears Paystack's fees (today the wallet is credited the full amount and we bear them); add a waiting period or a one-time code before a payout to a newly changed bank account; check NIN and name with an approved verification provider instead of by eye.
+
+## From application to returned deposit (implemented)
+
+```
+Driver applies -> Junction checks them -> owner has 3 days
+  approve  -> car recorded (odometer, condition, photos) -> driver signs, or says what is wrong
+  decline  -> driver told
+  silence  -> reminder in the last day -> closed, driver may apply elsewhere
+Driver says "I have paid" -> owner confirms -> counted
+  refused, or 3 days of silence -> "Ask Junction to look" -> owner's side -> desk decides -> both told why
+Contract ends -> car recorded again -> deposit settled -> driver agrees, or asks Junction
+```

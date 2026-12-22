@@ -12,7 +12,7 @@ try {
       return b;
     }));
     document.title = `${types[type].title} terms`;
-    const date = new Date(`${version}T12:00:00`).toLocaleDateString('en-NG', { dateStyle: 'long' });
+    const date = new Date(`${version.slice(0, 10)}T12:00:00`).toLocaleDateString('en-NG', { dateStyle: 'long' });
     $('view').replaceChildren(el('h1', { textContent: `${types[type].title} terms` }), p(`In force from ${date}. Your offer adds the amounts.`, 'muted'),
       ...termsBody(types[type]), button('Print or save a copy', () => window.print()));
     window.scrollTo(0, 0);

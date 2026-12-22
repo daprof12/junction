@@ -9,7 +9,7 @@ import { ago, badge, day, facts, filterBar, footbar, headline, input, matchForm,
 const WAYS = {
   own: ['Own car', ['Driver sends their papers and the car’s papers', 'We check them', 'Driver goes online']],
   find_car: ['Needs a car', ['Driver sends their papers', 'We check them', 'We offer a company’s car', 'Driver accepts, then the company hands it over']],
-  company_car: ['Company car', ['Driver picks a car and an offer', 'We check who they are', 'The company approves and hands over the car', 'The company takes its share or pays the salary']],
+  company_car: ['Company car', ['Driver picks a car and an offer', 'We check who they are', 'The company answers within 3 days and hands over the car', 'The company takes its share or pays the salary']],
   drive_to_own: ['Drive to own', ['Driver picks a car and accepts the terms', 'We check who they are', 'The company takes the deposit and hands over the car', 'Driver pays until the car is theirs']],
   rent_to_drive: ['Rent to drive', ['Driver picks a car and accepts the terms', 'We check who they are', 'The company takes the deposit and hands over the car', 'Driver pays rent while they keep it']],
 };
@@ -35,7 +35,7 @@ export async function signUpsScreen(token, saved, may, go) {
       facts(['Started', day(m.startedAt)], ['Charged so far', naira(m.chargedKobo)], ['Paid', naira(m.paidKobo)], ['Owed to the company', naira(m.arrearsKobo)],
         m.toOwnKobo !== null ? ['Left before it is theirs', naira(m.toOwnKobo)] : null, m.nextDueAt ? ['Next payment due', day(m.nextDueAt)] : null),
       part('Payments the company recorded', ...(m.payments.length ? m.payments.toReversed().map((y) => row(`${day(y.at)} · ${y.ref}`, naira(y.amountKobo))) : [p(x.terms.depositKobo ? 'Only the deposit so far.' : 'None yet.', 'muted')])),
-      p('Payments go to the company, which records them. Our team cannot change them here.', 'muted')];
+      p('Payments go to the company, which records them. We step in only when a driver asks us to decide.', 'muted')];
   };
 
   const agreement = (x) => (!x.terms ? [] : [
@@ -70,7 +70,8 @@ export async function signUpsScreen(token, saved, may, go) {
     headline(wayName(x.way), badge(...STAGES[x.stage])),
     x.note ? p(x.note, x.stage === 'behind' ? 'warn' : '') : null,
     tabbed([
-      ['Progress', [facts(['Next move', x.by === 'company' ? x.company.name : BY[x.by]], x.way !== x.asked ? ['Asked for', wayName(x.asked)] : null, ['Identity', x.verified ? 'Checked' : 'Not checked yet'], x.plate ? ['Car', x.plate] : null, x.since ? ['Since', day(x.since)] : null),
+      ['Progress', [facts(['Next move', x.by === 'company' ? x.company.name : BY[x.by]], x.way !== x.asked ? ['Asked for', wayName(x.asked)] : null, ['Identity', x.verified ? 'Checked' : 'Not checked yet'], x.plate ? ['Car', x.plate] : null, x.since ? ['Since', day(x.since)] : null,
+        x.answerBy ? ['Answer by', day(x.answerBy)] : null),
         part('How this option works', el('ol', { className: 'todo' }, ...WAYS[x.way][1].map((text) => el('li', { textContent: text })))),
         // Older demo drivers gave no guarantor or address.
         x.signUp?.guarantorName ? part('What they told us', ...signUpRows(x.signUp)) : null].filter(Boolean)],

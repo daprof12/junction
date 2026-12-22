@@ -60,7 +60,15 @@ function waitingFor(d) {
   if (agreement?.status === 'DECLINED') add(`service:${agreement.id}:declined`, 'flag', 'Our team could not take your request', agreement.reason, to('Junction service'));
   const active = activeDrivers(d).filter((x) => !runByUs(d, x));
   for (const x of active) for (const s of x.contract.said) add(`said:${x.contract.contractId}:${s.ref}`, 'Wallet', `${x.name} says they paid ${naira(s.amountKobo)}`, 'Check your account, then confirm it', () => openDriver(x.contract.contractId));
-  for (const a of d.applications) add(`application:${a.id}`, 'people', `${a.driver.name} wants to drive for you`, a.terms.title, () => review(a));
+  for (const a of d.applications) add(`application:${a.id}`, 'people', `${a.driver.name} wants to drive for you`, a.answerBy ? `Answer by ${day(a.answerBy)} · ${a.terms.title}` : a.terms.title, () => review(a));
+  for (const x of d.drivers.filter((y) => !runByUs(d, y))) {
+    const c = x.contract;
+    const open = () => openDriver(c.contractId);
+    for (const y of c.asked) if (y.status === 'OPEN' && !y.answer) add(`asked:${y.id}`, 'flag', `${x.name} asked Junction to look at a ${y.kind}`, 'Give your side before we decide', open);
+    for (const side of ['given', 'returned']) if (c[side]?.answer && !c[side].answer.agreed) add(`record:${c.contractId}:${side}:${c[side].answer.at}`, 'car', `${x.name} disagrees about ${c.plate}`, c[side].answer.note, open);
+    if (c.deposit?.state === 'owed') add(`deposit:${c.contractId}:owed`, 'Wallet', `Send ${naira(c.deposit.toReturnKobo)} back to ${x.name}`, 'Junction decided this', open);
+    if (c.deposit?.state === 'due') add(`deposit:${c.contractId}`, 'Wallet', `Settle ${x.name}’s deposit`, `${naira(c.deposit.amountKobo)} · ${c.plate}`, open);
+  }
   for (const t of d.tickets) {
     const last = t.messages.at(-1);
     if (t.status === 'OPEN' && last.from === t.role) {

@@ -28,8 +28,8 @@ export const moneyChart = (r) => columns(r.points.map((x) => ({ name: short(r, x
 
 const overview = (r) => {
   const t = r.total;
-  const spent = t.feesKobo + t.costsKobo + t.salariesKobo + t.bonusesKobo;
-  const parts = [{ key: 1, label: 'Left for you', value: t.leftKobo }, { key: 2, label: 'Junction fees', value: t.feesKobo }, { key: 3, label: 'Insurance and repairs', value: t.costsKobo }, { key: 4, label: 'Salaries', value: t.salariesKobo }, { key: 5, label: 'Bonuses', value: t.bonusesKobo }];
+  const spent = t.feesKobo + t.costsKobo + t.salariesKobo + t.bonusesKobo + t.depositsKobo;
+  const parts = [{ key: 1, label: 'Left for you', value: t.leftKobo }, { key: 2, label: 'Junction fees', value: t.feesKobo }, { key: 3, label: 'Insurance and repairs', value: t.costsKobo }, { key: 4, label: 'Salaries', value: t.salariesKobo }, { key: 5, label: 'Bonuses', value: t.bonusesKobo }, { key: 6, label: 'Deposits settled', value: t.depositsKobo }];
   const gap = t.dueKobo - t.receivedKobo;
   return [
     el('section', { className: 'hero' }, p('Received from drivers', 'muted'), el('div', { className: 'money', textContent: naira(t.receivedKobo) }), change(r)),
@@ -74,9 +74,9 @@ const statement = (r) => {
     [weekly(r) ? 'Week starting' : 'Day', 'Received', 'Trips'], ...r.points.filter((x) => !x.future).map((x) => [new Date(x.at).toLocaleDateString('en-CA', ZONE), x.receivedKobo / 100, x.trips]), [],
     ['Car', 'Days with a driver', 'Due', 'Received', 'Trips', 'Fares'], ...r.cars.map((c) => [c.plate, c.heldDays, c.dueKobo / 100, c.receivedKobo / 100, c.trips, c.faresKobo / 100]), [],
     ['Driver', 'Car', 'Due', 'Received', 'Trips', 'Fares'], ...r.drivers.map((x) => [x.name, x.plate, x.dueKobo / 100, x.receivedKobo / 100, x.trips, x.faresKobo / 100]), [],
-    ['Received', t.receivedKobo / 100], ['Junction fees', -t.feesKobo / 100], ['Insurance and repairs', -t.costsKobo / 100], ['Salaries', -t.salariesKobo / 100], ['Bonuses', -t.bonusesKobo / 100], ['Left for you', t.leftKobo / 100]]);
+    ['Received', t.receivedKobo / 100], ['Junction fees', -t.feesKobo / 100], ['Insurance and repairs', -t.costsKobo / 100], ['Salaries', -t.salariesKobo / 100], ['Bonuses', -t.bonusesKobo / 100], ['Deposits sent back or used for rent', -t.depositsKobo / 100], ['Left for you', t.leftKobo / 100]]);
   return [
-    card(h2('Summary'), row('Received from drivers', naira(t.receivedKobo)), ...[['Junction fees', t.feesKobo], ['Insurance and repairs', t.costsKobo], ['Salaries', t.salariesKobo], ['Bonuses', t.bonusesKobo]].filter(([, v]) => v).map(([name, v]) => row(name, `− ${naira(v)}`)),
+    card(h2('Summary'), row('Received from drivers', naira(t.receivedKobo)), ...[['Junction fees', t.feesKobo], ['Insurance and repairs', t.costsKobo], ['Salaries', t.salariesKobo], ['Bonuses', t.bonusesKobo], ['Deposits sent back or used for rent', t.depositsKobo]].filter(([, v]) => v).map(([name, v]) => row(name, `− ${naira(v)}`)),
       row(t.leftKobo < 0 ? 'Short by' : 'Left for you', naira(Math.abs(t.leftKobo)))),
     card(h2(weekly(r) ? 'Week by week' : 'Day by day'), lines.length ? tableOf([weekly(r) ? 'Week' : 'Day', 'Trips', 'Received'], lines.map((x) => [long(r, x), x.trips, naira(x.receivedKobo)]), ['Total', t.trips, naira(t.receivedKobo)]) : empty('Nothing in this period yet.')),
     button('Download statement (CSV)', save)];

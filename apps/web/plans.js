@@ -29,7 +29,7 @@ export function agreeTo(type, all) {
   };
 }
 
-export const agreedText = (agreed, type) => (!agreed ? 'Not recorded' : [day(agreed.at), agreed.version ? `terms of ${day(`${agreed.version}T12:00:00+01:00`)}` : ['rent_to_drive', 'drive_to_own'].includes(type) ? 'before the standard terms' : ''].filter(Boolean).join(', '));
+export const agreedText = (agreed, type) => (!agreed ? 'Not recorded' : [day(agreed.at), agreed.version ? `terms of ${day(`${agreed.version.slice(0, 10)}T12:00:00+01:00`)}` : ['rent_to_drive', 'drive_to_own'].includes(type) ? 'before the standard terms' : ''].filter(Boolean).join(', '));
 
 export const bar = (value, max, label) => {
   const node = el('progress', { max: Math.max(1, max), value: Math.min(value, max) });

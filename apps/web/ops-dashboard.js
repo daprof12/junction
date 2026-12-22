@@ -1,9 +1,10 @@
 // The desk's first page: today at a glance, and everything waiting for a decision.
-import { api, board, el, h2, naira, p, render } from '/common.js';
+import { api, board, button, el, h2, naira, p, render, row } from '/common.js';
 import { signUpRows, ticketCard } from '/widgets.js';
 import { icon } from '/icons.js';
+import { depositCard, disagreementCard, recordCard } from '/handover.js';
 import { openSos, sosRow } from '/ops-safety.js';
-import { ago, badge, day, facts, filePane, footbar, headline, input, matchForm, part, popup, section, tiles, toast, when, withReason, words } from '/ops-ui.js';
+import { ago, badge, day, facts, filePane, footbar, headline, input, matchForm, part, popup, section, step, tiles, toast, when, withReason, words } from '/ops-ui.js';
 
 const FILE_REASONS = ['The photo is not clear', 'The document has expired', 'This is the wrong document', 'The name does not match the account'];
 const ACCOUNT_REASONS = ['Documents are missing', 'Details do not match the documents', 'We could not confirm the business'];
@@ -75,6 +76,39 @@ export function createDashboard({ token: tokenNow, may, go, refresh }) {
     };
   };
 
+  // A payment or deposit the two sides see differently. Both read the reason.
+  const disagreementRow = (x) => {
+    const path = `/v1/admin/disagreements/${x.id}`;
+    const c = x.contract;
+    const token = tokenNow();
+    const sent = c.deposit?.returnedKobo ?? 0;
+    const kept = x.amountKobo - (c.deposit?.rentKobo ?? 0) - sent;
+    const verdict = (sheet, text, uphold, hint, extra, body = () => ({})) => step(sheet, text, () => {
+      const why = input('Your reason, shown to both sides', { maxLength: 500, placeholder: '' });
+      return [p(hint, 'muted'), ...extra, why, footbar(button('Go back', sheet.pop), sheet.act(text, () => {
+        if (!why.value.trim()) throw new Error('Give your reason first');
+        return decide(sheet, path, { uphold, reason: why.value, ...body() }, 'Decision sent to both sides');
+      }, 'primary'))];
+    }, uphold ? 'primary' : '');
+    const back = input('Amount to send back (₦)', { type: 'number', min: 0, value: kept / 100 });
+    const deposit = x.kind === 'deposit';
+    const paysOff = !deposit && c.toOwnKobo !== null && x.amountKobo >= c.toOwnKobo;
+    return {
+      id: x.id, icon: 'Wallet', label: deposit ? 'Deposit disagreement' : 'Payment disagreement', hint: `${x.driverName} and ${x.companyName} · ${naira(x.amountKobo)}`, end: badge(x.answer ? 'Both sides heard' : 'Open', 'pending'),
+      onclick: () => popup(deposit ? 'Deposit disagreement' : 'Payment disagreement', (sheet) => [headline(`${x.driverName} and ${x.companyName}`, badge(x.answer ? 'Both sides heard' : 'Company has not answered', 'pending')),
+        disagreementCard(token, x),
+        facts(['Driver', x.driverPhone ? `${x.driverName} · ${x.driverPhone}` : x.driverName], ['Company', `${x.companyName} · ${x.companyPhone}`], ['Car', x.plate], deposit ? null : ['Told the company', day(x.claimedAt)], ['Asked us', when(x.at)],
+          ['Charged so far', naira(c.chargedKobo)], ['Paid so far', naira(c.paidKobo)], ['Driver owes', naira(c.arrearsKobo)]),
+        x.managed ? p('Our fleet team runs this car, so the company here is us. Someone else than the person who answered the driver should decide.', 'warn') : null,
+        deposit ? depositCard(c) : null, deposit ? recordCard(token, c, 'given') : null, deposit ? recordCard(token, c, 'returned') : null,
+        part('What they agreed', p(c.terms.description)),
+        part('Payments recorded', ...(c.payments.length ? c.payments.slice(-6).toReversed().map((y) => row(`${day(y.at)} · ${y.ref}`, naira(y.amountKobo))) : [p('None yet.', 'muted')])),
+        footbar(verdict(sheet, 'The company is right', false, deposit ? 'The deposit stays as the company settled it.' : 'The payment does not count.', []),
+          verdict(sheet, 'The driver is right', true, deposit ? 'The company is asked to send this amount and record it. This does not move money.' : `${naira(x.amountKobo)} counts as paid from now.${paysOff ? ' That pays the car off, and it becomes the driver’s.' : ''}`,
+            deposit ? [sent ? p(`${naira(sent)} is recorded as sent already, and ${naira(kept)} was kept. Enter more than ${naira(kept)} only if that transfer never arrived: its record is then removed.`, 'warn') : null, back].filter(Boolean) : [], () => (deposit ? { amountKobo: Math.round(Number(back.value) * 100) } : {})))]),
+    };
+  };
+
   const carlessRow = (x, cars) => ({
     id: `car:${x.id}`, icon: 'car', label: x.name, hint: [`wants ${x.wants}`, x.address, x.verified ? '' : 'not verified yet'].filter(Boolean).join(' · '),
     end: badge(x.offered ? 'Offer sent' : 'Needs a car', x.offered ? '' : 'pending'),
@@ -99,6 +133,7 @@ export function createDashboard({ token: tokenNow, may, go, refresh }) {
     const queues = [
       ['safety', 'SOS alerts', alerts.map(alertRow)],
       ['safety', 'Trip reports', d.disputes.map(disputeRow)],
+      ['safety', 'Payments and deposits to decide', d.disagreements.map(disagreementRow)],
       ['safety', 'Support requests', d.tickets.filter((t) => t.status === 'OPEN').map(ticketRow)],
       ['verify', 'Documents to review', d.documents.map(documentRow)],
       ['verify', 'Companies to verify', d.companies.map(companyRow)],

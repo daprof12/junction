@@ -9,13 +9,15 @@ export function createOwnerReport({ platform, fleet, campaigns, managed }) {
   function lines(companyId) {
     const contracts = [...fleet.contracts.values()].filter((c) => c.companyId === companyId);
     const paid = contracts.flatMap((c) => [
-      ...(c.terms.depositKobo ? [{ at: c.startedAt, kobo: c.terms.depositKobo, feeKobo: 0, c }] : []),
+      ...(c.terms.depositKobo && c.terms.type !== 'salary' ? [{ at: c.startedAt, kobo: c.terms.depositKobo, feeKobo: 0, c }] : []),
       ...c.payments.map((p) => ({ at: p.at, kobo: p.amountKobo, feeKobo: p.feeKobo ?? 0, c }))]);
     const trips = [...platform.orders.values()].filter((o) => o.state === 'COMPLETED' && o.completedAt && o.driverId)
       .map((o) => ({ at: o.completedAt, o, c: fleet.contractAt(companyId, o.driverId, o.createdAt) })).filter((x) => x.c);
     return {
       contracts, trips,
       received: paid.filter((x) => x.c.terms.type !== 'salary'),
+      // Deposits sent back, or turned into rent that is counted above as a payment.
+      deposits: contracts.flatMap((c) => fleet.depositOut(c).map((x) => ({ ...x, c }))),
       salaries: paid.filter((x) => x.c.terms.type === 'salary'),
       bonuses: campaigns.awards.filter((a) => a.companyId === companyId && a.paidAt).map((a) => ({ at: a.paidAt, kobo: a.amountKobo })),
     };
@@ -43,15 +45,15 @@ export function createOwnerReport({ platform, fleet, campaigns, managed }) {
 
   function between(all, companyId, from, to) {
     const inside = (list) => list.filter((x) => x.at >= from && x.at <= to);
-    const [received, salaries, bonuses, trips] = [all.received, all.salaries, all.bonuses, all.trips].map(inside);
-    const cost = managedCosts(companyId, all.received, from, to);
+    const [received, salaries, bonuses, trips, deposits] = [all.received, all.salaries, all.bonuses, all.trips, all.deposits].map(inside);
+    const cost = managedCosts(companyId, [...all.received, ...all.deposits.map((x) => ({ ...x, kobo: -x.kobo }))], from, to);
     const total = {
       receivedKobo: sum(received, (x) => x.kobo), dueKobo: sum(all.contracts, (c) => due(c, trips, from, to)),
       feesKobo: sum(received, (x) => x.feeKobo) + sum(trips, (x) => x.o.companyShare?.feeKobo ?? 0) + cost.feeKobo,
-      costsKobo: cost.costsKobo, salariesKobo: sum(salaries, (x) => x.kobo), bonusesKobo: sum(bonuses, (x) => x.kobo),
+      costsKobo: cost.costsKobo, salariesKobo: sum(salaries, (x) => x.kobo), bonusesKobo: sum(bonuses, (x) => x.kobo), depositsKobo: sum(deposits, (x) => x.kobo),
       trips: trips.length, faresKobo: sum(trips, (x) => x.o.fareKobo), km: Math.round(sum(trips, (x) => x.o.km) * 10) / 10,
     };
-    total.leftKobo = total.receivedKobo - total.feesKobo - total.costsKobo - total.salariesKobo - total.bonusesKobo;
+    total.leftKobo = total.receivedKobo - total.feesKobo - total.costsKobo - total.salariesKobo - total.bonusesKobo - total.depositsKobo;
     return { total, received, trips };
   }
 

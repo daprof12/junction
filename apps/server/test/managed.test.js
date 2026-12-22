@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { Documents } from '../src/documents.js';
 import { createApp } from '../src/server.js';
 import { PLACES } from '../src/demo.js';
+import { createSettling } from '../src/settling.js';
 
 const DAY = 86_400_000;
 const at = Object.fromEntries(PLACES.map((x) => [x.id, x]));
@@ -271,3 +272,19 @@ test('registration takes the cars and the way the owner wants to use us', () => 
   assert.equal(managed.agreementFor(c.id).status, 'REQUESTED', 'terms are still agreed by our team');
 });
 
+
+test('a deposit our team sends back leaves the money we owe the owner, and waits on the desk until it is', () => {
+  const x = setup();
+  const { managed, car, fleet, platform } = x;
+  const settling = createSettling({ platform, fleet, phoneOf: () => null });
+  managed.handover(car.id, { odometerKm: 0, checks, condition: 'new' });
+  const work = contract(x);
+  managed.driverPayment(work.id, { amountKobo: 4_000_000, ref: 'D1' });
+  managed.endContract(work.id, { returned: { odometerKm: 900, condition: 'Good' } });
+  assert.deepEqual(managed.board().closing.map((c) => [c.driverName, c.returned.odometerKm]), [['Ben Obi', 900]]);
+  settling.settleDeposit(x.company.id, work.id, { ref: 'BACK' });
+  assert.equal(managed.statement(x.agreement).collectedKobo, 4_000_000);
+  assert.equal(managed.board().closing.length, 0);
+  // The owner watches: what our team answers for is not theirs to answer.
+  assert.throws(() => managed.assertOwnerMay(x.company.id, `/v1/company/contracts/${work.id}/deposit`, {}), (e) => e.code === 'managed');
+});

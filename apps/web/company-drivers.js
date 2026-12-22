@@ -2,27 +2,26 @@
 import { button, el, empty, h2, modal, naira, p, row } from '/common.js';
 import { agreedText, bar } from '/plans.js';
 import { choices, field, planTerms, signUpRows } from '/widgets.js';
+import { SIDES, depositCard, depositForm, disagreementCard, photoBox, recordCard, recordForm } from '/handover.js';
 import { carTitle } from '/company-signup.js';
 import { openConversation } from '/messaging.js';
 import { table } from '/ops-ui.js';
 import { bonuses, offers } from '/company-offers.js';
-import { activeDrivers, amount, app, badge, chips, count, day, get, go, justStarted, kobo, need, nowDoing, pageHead, refresh, runByUs, send, words } from '/company-core.js';
+import { activeDrivers, amount, app, badge, chips, count, day, get, go, justStarted, kobo, need, nowDoing, pageHead, refresh, runByUs, send, when, words } from '/company-core.js';
 
 const paysUs = (c) => ['rent_to_drive', 'drive_to_own', 'commission'].includes(c.terms.type);
 const NAMES = { rent_to_drive: 'Rent to drive', drive_to_own: 'Drive to own', commission: 'Share of fares', salary: 'Salary', other: 'Other' };
 
-// ---- how a car was when it changed hands ----
-function conditionBoxes(title) {
-  const km = amount();
-  const condition = el('input', { maxLength: 300, placeholder: 'e.g. Good. Small scratch on the left door' });
-  return {
-    nodes: [h2(title), p('Optional, but it settles any argument later. The driver sees it too.', 'muted'), ...field('hkm', 'Odometer, km', km), ...field('hcond', 'Condition', condition)],
-    read() {
-      if (!km.value && !condition.value.trim()) return undefined;
-      need(km.value && condition.value.trim(), 'Give both the odometer and the condition, or leave both empty');
-      return { odometerKm: Math.round(Number(km.value)), condition: condition.value.trim() };
-    },
-  };
+const base = (contractId) => `/v1/company/contracts/${contractId}`;
+// The contract is already made or ended by now, so a photo that fails must not look like a failure of that.
+async function sendPhotos(box, form, contractId, side, done) {
+  try {
+    await form.pictures.send(app.token, base(contractId), side);
+  } catch (e) {
+    await app.load();
+    return box.show('Some photos were not sent', p(`Everything else is saved. The reason: ${e.message}`), box.act('Try the photos again', () => sendPhotos(box, form, contractId, side, done), 'primary'), box.act('Go on without them', done));
+  }
+  return done();
 }
 
 // ---- applications ----
@@ -39,11 +38,14 @@ export function review(a) {
     box.close();
   };
   const give = () => {
-    const handover = conditionBoxes('The car today');
+    const handover = recordForm('The car today');
     return [...field('gcar', 'Car to give', vehicle), ...handover.nodes, a.terms.depositKobo ? p(`Approving records the ${naira(a.terms.depositKobo)} deposit as received.`, 'muted') : null,
-      box.act('Approve and give the car', () => decide({ approve: true, vehicleId: vehicle.value, handover: handover.read() }), 'primary')].filter(Boolean);
+      box.act('Approve and give the car', async () => {
+        const made = await send(`/v1/company/applications/${a.id}`, { approve: true, vehicleId: vehicle.value, handover: handover.read() });
+        await sendPhotos(box, handover, made.id, 'given', () => box.close());
+      }, 'primary')].filter(Boolean);
   };
-  box.show(a.driver.name, row('Applied for', a.terms.title), ...planTerms(a.terms), row('Terms accepted', agreedText(a.agreed, a.terms.type)), ...signUpRows(a.driver.signUp),
+  box.show(a.driver.name, a.answerBy ? p(`Answer by ${when(a.answerBy)}. After that the application closes, so the driver is not kept waiting.`, 'warn') : null, row('Applied for', a.terms.title), ...planTerms(a.terms), row('Terms accepted', agreedText(a.agreed, a.terms.type)), ...signUpRows(a.driver.signUp),
     row('Rating', a.driver.trips ? `${a.driver.rating} · ${count(a.driver.trips, 'trip')} on Junction` : 'New to Junction'),
     wanted ? row('Car they chose', `${wanted.plate} · ${wanted.model}`) : null,
     p(a.driver.verified ? 'Identity checked by Junction.' : 'Junction is still checking their identity. You can approve once that is done.', a.driver.verified ? 'muted' : 'warn'),
@@ -53,9 +55,9 @@ export function review(a) {
     can.edit ? box.act('Decline', () => box.push('Decline this driver?', p(`${a.driver.name} is told, and can apply for another car.`), box.act('Decline', () => decide({ approve: false }), 'danger')), 'danger') : null);
 }
 
-const applications = (d) => (d.applications.length ? [table('Applications', ['Driver', 'Applied for', 'Sent', 'Identity'], d.applications.map((a) => ({
+const applications = (d) => (d.applications.length ? [table('Applications', ['Driver', 'Applied for', 'Sent', 'Answer by', 'Identity'], d.applications.map((a) => ({
   id: a.id, icon: 'Account', onclick: () => review(a),
-  cells: [a.driver.name, a.terms.title, { text: day(a.at), sort: a.at }, badge(a.driver.verified ? 'Ready to decide' : 'Being checked', a.driver.verified ? 'approved' : 'pending')],
+  cells: [a.driver.name, a.terms.title, { text: day(a.at), sort: a.at }, a.answerBy ? { text: day(a.answerBy), sort: a.answerBy } : { text: 'After the check', sort: 0 }, badge(a.driver.verified ? 'Ready to decide' : 'Being checked', a.driver.verified ? 'approved' : 'pending')],
 })), '')] : [empty('No applications waiting. Drivers apply to your open offers.')]);
 
 // ---- one driver ----
@@ -87,13 +89,19 @@ function showDriver(box, contractId) {
     showDriver(box, contractId);
   };
   const step = (text, build, className) => box.act(text, () => box.push(text, ...build().filter(Boolean)), className);
-  const record = (r) => (r ? `${r.odometerKm.toLocaleString('en-NG')} km · ${r.condition}` : null);
+  const acts = can.edit && !ours;
+  const signed = (side) => c[side]?.answer?.agreed;
+  // A record can be added or corrected until the driver signs it.
+  const recordButton = (side) => (acts && !signed(side) ? step(c[side] ? 'Correct or add photos' : `Record the ${SIDES[side].toLowerCase()}`, () => recordStep(box, x, side, again), 'compact') : null);
+  const records = [on || c.given ? [recordCard(app.token, c, 'given', recordButton('given')) ?? recordButton('given')] : [], c.status === 'ENDED' ? [recordCard(app.token, c, 'returned', recordButton('returned')) ?? recordButton('returned')] : []].flat().filter(Boolean);
+  const deposit = depositCard(c, can.pay && !ours && ['due', 'owed'].includes(c.deposit?.state) ? step(c.deposit.state === 'owed' ? 'Record it as sent back' : 'Settle the deposit', () => depositForm(box, c, (body) => send(`${base(contractId)}/deposit`, body), again), 'compact primary') : null);
   box.show(x.name,
     el('div', { className: 'itemhead' }, el('strong', { textContent: `${NAMES[c.terms.type]} · ${c.plate}` }), payBadge(x)),
     c.toOwnKobo !== null ? el('div', {}, bar(c.paidKobo, c.terms.totalKobo, 'Paid towards owning the car'),
       el('p', { className: 'under' }, el('span', { textContent: `${naira(c.paidKobo)} paid` }), el('span', { textContent: c.toOwnKobo ? `${naira(c.toOwnKobo)} left` : 'The car is theirs' }))) : null,
     on && !ours ? el('div', { className: 'actions' }, x.phone ? el('a', { className: 'button compact', href: `tel:${x.phone}`, textContent: `Call ${driverName(x)}` }) : null, can.edit ? button('Message', () => talkTo(x), 'compact') : null) : null,
     ours ? p('Our team looks after this driver for you.', 'muted') : null,
+    ...c.asked.toReversed().map((y) => disagreementCard(app.token, y, y.status === 'OPEN' && !ours && (can.pay || can.edit) ? step(y.answer ? 'Change your side' : 'Give your side', () => sideStep(box, x, y, again), 'compact primary') : null)),
     c.notice ? p(`Wants to stop driving this car: ${c.notice.reason}`, 'warn') : null,
     ...(ours ? [] : c.said.map((s) => el('div', { className: 'said' }, row(`Says they paid · ${s.ref}`, naira(s.amountKobo)),
       can.pay ? el('div', { className: 'actions' }, box.act('I have it', async () => {
@@ -105,10 +113,10 @@ function showDriver(box, contractId) {
     on && c.nextDueAt ? row(c.terms.type === 'salary' ? 'Next salary' : 'Next payment', `${naira(c.terms.periodKobo)} on ${day(c.nextDueAt)}`) : null,
     row(c.terms.type === 'salary' ? 'Salary paid so far' : 'Received so far', naira(c.paidKobo)),
     can.pay && !ours && c.status !== 'COMPLETED' ? step(c.terms.type === 'salary' ? 'Record salary paid' : 'Record a payment', () => payStep(box, x, again), 'primary') : null,
+    deposit, ...records,
     c.payments.length ? h2('Payments') : null,
     ...c.payments.toReversed().slice(0, 6).map((y) => row(`${day(y.at)} · ${y.ref}`, naira(y.amountKobo))),
     h2('The agreement'), row('Started', day(c.startedAt)), c.endedAt ? row('Ended', day(c.endedAt)) : null, ...planTerms(c.terms), row('Terms accepted', agreedText(c.agreed, c.terms.type)),
-    c.given ? row('Car when given', record(c.given)) : null, c.returned ? row('Car when returned', record(c.returned)) : null,
     x.notes.length ? h2('Your private notes') : null, ...x.notes.map((n) => p(n.text, 'muted')),
     can.edit ? step('Add a private note', () => noteStep(box, x, again)) : null,
     can.edit && on && !ours ? step('End contract and take back the car', () => endStep(box, x, again), 'danger') : null);
@@ -132,9 +140,33 @@ export function payStep(box, x, done) {
 
 function refuseStep(box, x, s, done) {
   const reason = el('input', { maxLength: 200, value: 'Not in our account yet' });
-  return [row(s.ref, naira(s.amountKobo)), ...field('nowhy', `What to tell ${driverName(x)}`, reason), box.act('Tell them', async () => {
+  return [row(s.ref, naira(s.amountKobo)), p('The driver can ask Junction to look at it if they do not agree.', 'muted'), ...field('nowhy', `What to tell ${driverName(x)}`, reason), box.act('Tell them', async () => {
     need(reason.value.trim(), 'Say what to tell them');
     await send(`/v1/company/contracts/${x.contract.contractId}/payments`, { refuse: true, ref: s.ref, reason: reason.value });
+    await done();
+  }, 'primary')];
+}
+
+function recordStep(box, x, side, done) {
+  const { contractId } = x.contract;
+  const old = x.contract[side];
+  const form = recordForm('', old, true);
+  return [...form.nodes, box.act('Save and ask the driver to sign', async () => {
+    const said = form.read();
+    // Saving it again asks a driver who disagreed to look once more.
+    if (!old || old.answer || said.odometerKm !== old.odometerKm || said.condition !== old.condition) await send(`${base(contractId)}/handover`, { when: side, ...said });
+    await sendPhotos(box, form, contractId, side, done);
+  }, 'primary')];
+}
+
+// What the owner says about a payment or deposit the driver has asked our team to look at.
+function sideStep(box, x, y, done) {
+  const words = el('textarea', { maxLength: 500, rows: 3, value: y.answer?.text ?? '' });
+  const pictures = photoBox('Photos, such as your bank statement (optional)', 'sphotos');
+  return [p(`Our team reads both sides, decides, and tells you both why. ${driverName(x)} can see what you write.`, 'muted'), ...field('side', 'Your side', words), ...pictures.nodes, box.act('Send to Junction', async () => {
+    need(words.value.trim(), 'Write your side first');
+    await pictures.send(app.token, base(x.contract.contractId), y.id);
+    await send(`/v1/company/disagreements/${y.id}`, { note: words.value });
     await done();
   }, 'primary')];
 }
@@ -149,17 +181,21 @@ function noteStep(box, x, done) {
 }
 
 function endStep(box, x, done) {
-  const back = conditionBoxes('The car today');
+  const back = recordForm('The car today');
   return [p(`${x.name} goes offline and the car becomes free. This cannot be undone.`), x.contract.arrearsKobo ? p(`${naira(x.contract.arrearsKobo)} is still owed to you. It stays on their record.`, 'warn') : null,
+    x.contract.deposit ? p(`Next you settle their deposit of ${naira(x.contract.deposit.amountKobo)}.`, 'muted') : null,
     ...back.nodes, box.act('End contract', async () => {
-      await send(`/v1/company/contracts/${x.contract.contractId}/end`, { returned: back.read() });
-      await done();
+      const { contractId } = x.contract;
+      await send(`${base(contractId)}/end`, { returned: back.read() });
+      await sendPhotos(box, back, contractId, 'returned', done);
     }, 'danger')];
 }
 
 // ---- the list ----
 function payBadge(x) {
   const c = x.contract;
+  if (c.asked.some((y) => y.status === 'OPEN')) return badge('Junction is looking', 'pending');
+  if (['due', 'owed'].includes(c.deposit?.state)) return badge('Deposit to settle', 'pending');
   if (c.status !== 'ACTIVE') return badge(c.status === 'COMPLETED' ? 'Paid off' : 'Ended');
   if (c.said.length) return badge('Says they paid', 'pending');
   if (!paysUs(c)) return badge(NAMES[c.terms.type]);

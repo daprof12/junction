@@ -54,9 +54,9 @@ export async function integrationRoutes({ req, path, query, body, platform, flee
     });
   }
   if (route === 'GET /v1/fleet-api/contracts') return own(fleet.contracts).map((c) => ({ driverId: c.driverId, vehicleId: c.vehicleId, ...fleet.statement(c) }));
-  if (route === 'GET /v1/fleet-api/applications') return own(fleet.applications).map(({ id: applicationId, driverId, planId, status, at }) => {
+  if (route === 'GET /v1/fleet-api/applications') return own(fleet.applications).map(({ id: applicationId, driverId, planId, status, at, answerBy = null }) => {
       const d = platform.driver(driverId);
-      return { applicationId, driverId, driverName: d.name, driverVerified: d.verified, planId, status, at };
+      return { applicationId, driverId, driverName: d.name, driverVerified: d.verified, planId, status, at, answerBy };
     });
   if (route === 'GET /v1/fleet-api/trips') return fleet.orders(id);
   if (route === 'GET /v1/fleet-api/events') return integrations.eventsFor(id, Number(query.get('after')) || 0);

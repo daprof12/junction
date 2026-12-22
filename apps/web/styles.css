@@ -267,6 +267,15 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 .stars { display: flex; gap: 2px; justify-content: space-between; }
 .stars button { margin: 0; min-height: 52px; padding: 0; font-size: 34px; --btn-fg: var(--fill-2); }
 .stars button.on { --btn-fg: var(--star); }
+.record { margin: 12px 0; padding: 12px 14px; border: 1px solid var(--line); border-radius: var(--r-m); }
+.record p { overflow-wrap: anywhere; }
+.record button.compact { margin-top: 8px; }
+.record .gallery { grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); }
+.record .gallery img { height: 100px; }
+.gallery .photo { width: 100%; margin: 0; min-height: 0; padding: 0; border: 0; --btn-bg: transparent; }
+.gallery .photo[aria-expanded=true] { grid-column: 1 / -1; }
+.record .photo[aria-expanded=true] img { height: auto; max-height: 70vh; object-fit: contain; }
+
 .timeline { margin: 0; padding-left: 18px; }
 .timeline li { padding: 3px 0; }
 .seatrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--text); font-size: 13.5px; font-weight: 600; }
@@ -853,6 +862,7 @@ main.wide .cargrid > .card, main.wide .board > .tapcard { position: relative; ma
 .splitkey i { width: 12px; height: 12px; border-radius: 3px; }
 .splitkey strong { min-width: 84px; text-align: right; font-variant-numeric: tabular-nums; }
 .c1 { background: var(--c1); } .c2 { background: var(--c2); } .c3 { background: var(--c3); } .c4 { background: var(--c4); } .c5 { background: var(--c5); }
+.c6 { background: var(--faint); }
 
 /* ---------- Driver home, trips, earnings, wallet ---------- */
 .stale { opacity: .5; transition: opacity .2s; }

@@ -4,18 +4,21 @@
 // old text under its version: people are held to what they accepted.
 import { AppError } from './domain.js';
 
-const VERSION = '2026-12-22';
+// The date, then a number when there is more than one change on a day. The text of 2026-12-22 is in commit 53ce673.
+const VERSION = '2026-12-22.2';
 
 const SAME = {
   before: ['Before you start', [
     'You need a valid driver’s licence, a NIN, a photo of yourself and a guarantor the company can reach.',
     'Junction checks your identity first. The company then decides whether to give you its car. Being checked by Junction does not mean the company must accept you.',
+    'The company has 3 days to answer once Junction has checked you. If it does not, your application closes and you can apply for another car.',
     'Your offer shows the amounts and the company’s own conditions. They are fixed when you accept. The company cannot change them for you afterwards.',
     'The company sees your home address and your guarantor’s name and phone number.',
   ]],
   car: ['Looking after the car', [
     'Only you may drive it. Do not lend it, rent it out, sell it or use it as security for a loan.',
-    'Before you take the car, look at it with the company and agree in writing on any damage it already has.',
+    'Before you take the car, look at it with the company. The company can record the odometer, the condition and photos in Junction. Agree to the record only if it is right. If it is not, say so there and add your own photos.',
+    'The same is done when you give the car back.',
     'Your offer says who pays for fuel, servicing, repairs, tyres and insurance. If it does not say, ask before you accept.',
     'Do not drive a car that has no valid insurance, papers or roadworthiness certificate.',
   ]],
@@ -30,7 +33,9 @@ const SAME = {
     'The company records each payment. You can see what was charged, what you paid and what you owe under “My car plan”.',
   ]],
   help: ['If you disagree', [
-    'Speak to the company first. If that does not settle it, contact support in the app. We can show both sides the recorded payments and the terms you accepted.',
+    'Speak to the company first. If it turns down a payment you made, does not answer within 3 days, or settles your deposit wrongly, ask our team under “My car plan”.',
+    'We look at what both sides say and decide whether a payment counts as paid in Junction, or how much of a deposit should go back. We tell both sides why.',
+    'Our decision changes the record in Junction. The money itself is still between you and the company.',
     'These terms do not take away any right the law gives you.',
   ]],
 };
@@ -46,6 +51,7 @@ const TERMS = {
       { title: 'Deposit and rent', points: [
         'You pay the deposit to the company before you collect the car. It is not rent.',
         'Your offer must say when the deposit comes back and what can be taken from it. If it does not, ask before you accept.',
+        'When the rental ends, the company records what it sends back to you, what it uses for unpaid rent and what it keeps, with the reason.',
         'Rent starts on the day you are given the car. The first day’s or week’s rent is due that day.',
         'Rent is charged for every day or week you hold the car, including days you do not drive.',
       ] },

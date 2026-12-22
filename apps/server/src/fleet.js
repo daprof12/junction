@@ -4,9 +4,9 @@
 import { randomUUID } from 'node:crypto';
 import { termsVersion } from './work-terms.js';
 import { AppError, CLASSES, cleanList, fuelOf } from './domain.js';
+import { companyBrand } from './brands.js';
 
 export const CAR_SIDES = ['front', 'back', 'left', 'right'];
-import { companyBrand } from './brands.js';
 
 export const COMPANY_TYPES = ['fleet', 'dealer', 'operator', 'private_owner'];
 // Above this, someone is running a business and registers as one.
@@ -22,13 +22,16 @@ const CARE_WARN_MS = 30 * 86_400_000;
 const FAULTS = ['fault', 'accident'];
 const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
 const MAX_COMMISSION_BPS = 4000;
+// A driver is not left waiting: an application nobody answers closes by itself.
+export const ANSWER_MS = 3 * 86_400_000;
+const REMIND_MS = 86_400_000; // the company is reminded this long before
 
-const text = (value, name, max = 80, required = true) => {
+export const text = (value, name, max = 80, required = true) => {
   const s = String(value ?? '').trim().slice(0, max);
   if (required && !s) throw new AppError(400, 'missing_field', `${name} is required`);
   return s;
 };
-const money = (value, name, required) => {
+export const money = (value, name, required) => {
   if (!required && (value == null || value === 0)) return 0;
   if (!Number.isSafeInteger(value) || value <= 0 || value > 10 ** 11) {
     throw new AppError(400, 'bad_amount', `${name} must be a positive amount`);
@@ -51,6 +54,7 @@ export class Fleet {
     this.applications = new Map();
     this.contracts = new Map();
     this.tickets = new Map();
+    this.disagreements = new Map(); // payments and deposits a driver has asked our team to look at
     this.faults = new Map(); // what drivers report about cars their owner looks after
     this.notes = []; // { companyId, driverId, text, at }
     this.audit = [];
@@ -373,7 +377,7 @@ export class Fleet {
 
   // ---- applications and contracts ----
   apply(driverId, planId, acceptTerms, vehicleId) {
-    this.platform.driver(driverId);
+    const driver = this.platform.driver(driverId);
     const plan = find(this.plans, planId, 'Plan');
     if (!plan.open || this.company(plan.companyId).status !== 'VERIFIED') throw new AppError(409, 'closed', 'This plan is closed');
     if (acceptTerms !== true) throw new AppError(400, 'terms', 'Accept the terms to apply');
@@ -384,9 +388,29 @@ export class Fleet {
     const wanted = vehicleId ? this.freeCars().find((v) => v.id === vehicleId && v.companyId === plan.companyId) : null;
     if (vehicleId && !wanted) throw new AppError(409, 'vehicle_unavailable', 'That car is no longer available');
     // Terms are frozen at the moment the driver accepts them.
-    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, agreed: { version: termsVersion(plan.type), at: this.now() }, status: 'APPLIED', at: this.now(), ...(wanted && { vehicleId }) };
+    const application = { id: randomUUID(), driverId, planId, companyId: plan.companyId, terms: { ...plan }, agreed: { version: termsVersion(plan.type), at: this.now() }, status: 'APPLIED', at: this.now(), answerBy: driver.verified ? this.now() + ANSWER_MS : null, ...(wanted && { vehicleId }) };
     this.applications.set(application.id, application);
     return application;
+  }
+
+  // The company's time starts once our team has checked the driver, because it cannot approve them before.
+  tick() {
+    const now = this.now();
+    for (const a of this.applications.values()) {
+      if (a.status !== 'APPLIED') continue;
+      if (!a.answerBy) {
+        if (this.platform.drivers.get(a.driverId)?.verified) a.answerBy = now + ANSWER_MS;
+      } else if (a.answerBy <= now) this.expire(a);
+      else if (a.answerBy - now <= REMIND_MS && !a.remindedAt) this.remind(a);
+    }
+  }
+
+  expire(application) {
+    return Object.assign(application, { status: 'EXPIRED', closedAt: this.now() });
+  }
+
+  remind(application) {
+    return Object.assign(application, { remindedAt: this.now() });
   }
 
   // A driver may change their mind until the company has answered.
@@ -418,11 +442,12 @@ export class Fleet {
   }
 
   // How the car was when it changed hands. Optional, but it settles arguments later.
-  #condition(record) {
+  conditionOf(record, given = null) {
     if (!record) return null;
     const km = Number(record.odometerKm);
     if (!Number.isInteger(km) || km < 0 || km > 2_000_000) throw new AppError(400, 'bad_odometer', 'Enter the odometer reading in km');
-    return { odometerKm: km, condition: text(record.condition, 'Condition of the car', 300), at: this.now() };
+    if (given && km < given.odometerKm) throw new AppError(400, 'bad_odometer', `The odometer read ${given.odometerKm} km when the car was given. Check the number.`);
+    return { odometerKm: km, condition: text(record.condition, 'Condition of the car', 300), at: this.now(), photos: [], version: 1 };
   }
 
   decide(companyId, applicationId, { approve, vehicleId, handover }) {
@@ -442,10 +467,10 @@ export class Fleet {
     if (vehicle.companyId !== companyId || vehicle.status !== 'AVAILABLE' || vehicle.offRoad) {
       throw new AppError(409, 'vehicle_unavailable', 'Choose one of your available vehicles');
     }
-    const given = this.#condition(handover);
+    const given = this.conditionOf(handover);
     const contract = {
       id: randomUUID(), companyId, driverId: driver.id, ...(given && { given }), vehicleId, terms: application.terms, agreed: application.agreed,
-      status: 'ACTIVE', startedAt: this.now(), endedAt: null, paidKobo: application.terms.depositKobo,
+      status: 'ACTIVE', startedAt: this.now(), endedAt: null, paidKobo: application.terms.type === 'salary' ? 0 : application.terms.depositKobo,
       commissionKobo: 0, payments: [],
     };
     this.contracts.set(contract.id, contract);
@@ -472,12 +497,32 @@ export class Fleet {
     return contract.status === 'ACTIVE' && c.type !== 'private_owner' && !this.vehicles.get(contract.vehicleId).managed ? c.phone : null;
   }
 
+  // A deposit is held apart from what the driver owes, except in drive to own, where it is part of the price.
+  depositOf(contract) {
+    const { type, depositKobo } = contract.terms;
+    if (!depositKobo || type === 'drive_to_own') return null;
+    const done = contract.deposit;
+    const returnedKobo = (done?.returns ?? []).reduce((n, x) => n + x.kobo, 0);
+    const toReturnKobo = done?.toReturnKobo ?? 0;
+    return {
+      amountKobo: depositKobo, state: done ? (toReturnKobo ? 'owed' : 'settled') : contract.status === 'ENDED' ? 'due' : 'held',
+      rentKobo: done?.rentKobo ?? 0, returnedKobo, toReturnKobo, keptKobo: done ? Math.max(0, depositKobo - done.rentKobo - returnedKobo - toReturnKobo) : 0,
+      reason: done?.reason ?? '', returns: done?.returns ?? [], settledAt: done?.at ?? null,
+    };
+  }
+
+  // When a deposit left the company's hands: sent back, or turned into rent (which is then a payment of its own).
+  depositOut(contract) {
+    const done = contract.deposit;
+    return done ? [...(done.rentKobo ? [{ at: done.at, kobo: done.rentKobo }] : []), ...done.returns.map(({ at, kobo }) => ({ at, kobo }))] : [];
+  }
+
   // What the driver owes (or, for salary, has been paid) as of now.
   statement(contract) {
     const t = contract.terms;
     const until = contract.endedAt ?? this.now();
     const periods = t.period ? Math.floor((until - contract.startedAt) / PERIOD_MS[t.period]) + 1 : 0;
-    let chargedKobo = contract.commissionKobo;
+    let chargedKobo = contract.commissionKobo + (t.type === 'salary' ? 0 : t.depositKobo);
     if (t.type === 'rent_to_drive') chargedKobo = t.depositKobo + periods * t.periodKobo;
     if (t.type === 'drive_to_own') chargedKobo = Math.min(t.totalKobo, t.depositKobo + periods * t.periodKobo);
     const salary = t.type === 'salary';
@@ -486,7 +531,8 @@ export class Fleet {
       // When the next rent or instalment falls due.
       nextDueAt: contract.status === 'ACTIVE' && t.period && !(t.type === 'drive_to_own' && chargedKobo >= t.totalKobo) ? contract.startedAt + periods * PERIOD_MS[t.period] : null,
       plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name, companyPhone: this.#phoneFor(contract), notice: contract.notice ?? null,
-      given: contract.given ?? null, returned: contract.returned ?? null, said: contract.said ?? [],
+      given: contract.given ?? null, returned: contract.returned ?? null, said: contract.said ?? [], refused: contract.refused ?? [],
+      deposit: this.depositOf(contract), asked: [...this.disagreements.values()].filter((x) => x.contractId === contract.id),
       chargedKobo, paidKobo: contract.paidKobo,
       arrearsKobo: salary ? 0 : Math.max(0, chargedKobo - contract.paidKobo),
       toOwnKobo: t.type === 'drive_to_own' ? Math.max(0, t.totalKobo - contract.paidKobo) : null,
@@ -524,6 +570,9 @@ export class Fleet {
     contract.paidKobo += amount;
     const feeKobo = this.paymentFee?.(contract, amount) ?? 0; // our commission, fixed at the time
     contract.said = (contract.said ?? []).filter((x) => x.ref !== reference);
+    contract.refused = (contract.refused ?? []).filter((x) => x.ref !== reference);
+    // The company found the money after all, so there is nothing left for us to decide.
+    for (const x of this.disagreements.values()) if (x.contractId === contractId && x.kind === 'payment' && x.ref === reference && x.status === 'OPEN') Object.assign(x, { status: 'SETTLED', closedAt: this.now() });
     contract.payments.push({ ref: reference, amountKobo: amount, method: text(method, 'Method', 20, false) || 'transfer', at: this.now(), ...(feeKobo && { feeKobo }) });
     if (t.type === 'drive_to_own' && contract.paidKobo === t.totalKobo) {
       contract.status = 'COMPLETED';
@@ -542,7 +591,10 @@ export class Fleet {
     if (contract.status === 'COMPLETED' || contract.terms.type === 'salary') throw new AppError(409, 'bad_state', 'There is nothing to pay on this contract');
     const said = { ref: text(ref, 'Payment reference', 40), amountKobo: money(amountKobo, 'Amount', true), at: this.now() };
     if (contract.payments.some((p) => p.ref === said.ref)) throw new AppError(409, 'duplicate', 'That payment is already recorded');
+    const asked = [...this.disagreements.values()].find((x) => x.contractId === contractId && x.kind === 'payment' && x.ref === said.ref);
+    if (asked) throw new AppError(409, 'duplicate', asked.status === 'OPEN' ? 'Our team is already looking at this payment' : 'Our team has already decided about this payment');
     contract.said ??= [];
+    contract.refused = (contract.refused ?? []).filter((x) => x.ref !== said.ref);
     if (!contract.said.some((x) => x.ref === said.ref)) {
       if (contract.said.length >= 5) throw new AppError(429, 'too_many', 'Wait for the company to check the payments you already told them about');
       contract.said.push(said);
@@ -553,8 +605,11 @@ export class Fleet {
   refusePayment(companyId, contractId, { ref, reason }) {
     const contract = find(this.contracts, contractId, 'Contract');
     if (contract.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your contract');
-    text(reason, 'Reason', 200); // the driver is told
-    if (!contract.said?.some((x) => x.ref === ref)) throw new AppError(404, 'not_found', 'Payment not found');
+    const why = text(reason, 'Reason', 200); // the driver is told
+    const claim = contract.said?.find((x) => x.ref === ref);
+    if (!claim) throw new AppError(404, 'not_found', 'Payment not found');
+    // Kept, so the driver can ask our team to look at it.
+    contract.refused = [...(contract.refused ?? []), { ...claim, reason: why, refusedAt: this.now() }].slice(-10);
     contract.said = contract.said.filter((x) => x.ref !== ref);
     return this.statement(contract);
   }
@@ -565,7 +620,7 @@ export class Fleet {
     if (contract.status !== 'ACTIVE') throw new AppError(409, 'bad_state', `Contract is ${contract.status}`);
     const driver = this.platform.driver(contract.driverId);
     if (driver.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
-    const back = this.#condition(returned);
+    const back = this.conditionOf(returned, contract.given);
     if (back) contract.returned = back;
     contract.status = 'ENDED';
     contract.endedAt = this.now();
