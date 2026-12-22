@@ -67,16 +67,18 @@ export class Accounts {
     return !!a && a.role === 'rider' && !(a.name && a.emergencyPhone);
   }
 
+  // Someone our safety team can call. Checked in full before anything is saved.
+  contact({ emergencyName, emergencyPhone }, ownPhone) {
+    const who = String(emergencyName ?? '').trim().slice(0, 40);
+    if (!who) throw new AppError(400, 'missing_field', 'Enter your emergency contact’s name');
+    const number = normalisePhone(emergencyPhone);
+    if (number === ownPhone) throw new AppError(400, 'bad_phone', 'Your emergency contact needs their own phone number');
+    return { emergencyName: who, emergencyPhone: number };
+  }
+
   updateRider(account, { name, email, home, work, emergencyName, emergencyPhone }, places) {
     if (name !== undefined && !String(name).trim()) throw new AppError(400, 'missing_field', 'Enter your name');
-    let contact = null;
-    if (emergencyName !== undefined || emergencyPhone !== undefined) {
-      const who = String(emergencyName ?? '').trim().slice(0, 40);
-      if (!who) throw new AppError(400, 'missing_field', 'Enter your emergency contact’s name');
-      const number = normalisePhone(emergencyPhone);
-      if (number === account.phone) throw new AppError(400, 'bad_phone', 'Your emergency contact needs their own phone number');
-      contact = { emergencyName: who, emergencyPhone: number };
-    }
+    const contact = emergencyName !== undefined || emergencyPhone !== undefined ? this.contact({ emergencyName, emergencyPhone }, account.phone) : null;
     if (name !== undefined) account.name = String(name).trim().slice(0, 40);
     Object.assign(account, contact);
     if (email !== undefined) {

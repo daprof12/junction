@@ -31,6 +31,11 @@ export async function profileRoutes({ req, path, body, platform, fleet, accounts
       if (!account) throw new AppError(404, 'not_found', 'Sign in with your phone to edit a profile');
       return accounts.updateRider(account, body, places);
     }
+    if (body.emergencyName !== undefined || body.emergencyPhone !== undefined) {
+      if (!account) throw new AppError(404, 'not_found', 'Sign in with your phone to edit a profile');
+      Object.assign(account, accounts.contact(body, account.phone));
+      if (body.name === undefined) return { ok: true };
+    }
     platform.renameDriver(who.id, body.name);
     if (account) account.name = platform.driver(who.id).name;
     return { ok: true };

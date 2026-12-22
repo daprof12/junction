@@ -6,6 +6,7 @@ import { areaOfPoint, stateOfPoint } from './regions.js';
 const RIDING = ['ACCEPTED', 'ARRIVED', 'IN_PROGRESS'];
 export const OUTCOMES = ['Everyone is safe', 'Pressed by mistake', 'Handed to the police', 'Medical help arrived', 'Could not reach anyone', 'Other'];
 const PEOPLE = { passenger: 'the passenger', driver: 'the driver', emergency: 'the emergency contact', recipient: 'the person receiving the package', other: 'another passenger', company: 'the company', 112: '112' };
+const ANSWERS = { answered: 'Answered', no_answer: 'No answer', wrong_number: 'Wrong number' };
 const STAGE = { SEARCHING: 'Looking for a driver', ACCEPTED: 'Driver on the way to pickup', ARRIVED: 'Driver at pickup', IN_PROGRESS: 'On the trip', COMPLETED: 'Trip completed', CANCELLED: 'Cancelled', NO_DRIVER: 'No driver found' };
 const text = (value, max) => String(value ?? '').trim().slice(0, max);
 const need = (value, max, message) => {
@@ -33,7 +34,7 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
     if (!id) return null;
     const a = accounts.byId(id);
     if (!a) return { id: null, name: 'Name not on file', phone: null };
-    return { id, name: a.name || 'No name', phone: a.phone, emergencyName: a.emergencyName ?? '', emergencyPhone: a.emergencyPhone ?? '', since: a.createdAt, photo: !!documents.latest('rider', id, 'selfie') };
+    return { id, name: a.name || 'No name', phone: a.phone, since: a.createdAt, photo: !!documents.latest('rider', id, 'selfie') };
   }
 
   function driverOf(i) {
@@ -57,6 +58,32 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
       .map((o) => ({ id: o.riderId, name: accounts.byId(o.riderId)?.name || 'No name', phone: phoneOf('rider', o.riderId), state: STAGE[o.state], from: o.pickup.label ?? 'Pickup', to: o.dropoff.label ?? 'Drop-off' }));
   }
 
+  // Who can be reached for each person in this alert, and how the last try went.
+  function contactsOf(i) {
+    const list = [];
+    const add = (key, side, person, label, name, phone) => {
+      if (!phone) return;
+      const last = i.contacted?.findLast((c) => c.key === key);
+      list.push({
+        key, side, person, label, name, phone, last: last ? { at: last.at, by: last.by, result: ANSWERS[last.result], note: last.note } : null,
+        // Says nothing about where they are or what happened: we do not know who will read it.
+        text: `Hello ${name.split(' ')[0]}, this is the Junction safety team. ${person} gave us your number. We are checking that they are safe. Have you heard from them? Please call us back on this number.`,
+      });
+    };
+    const riderId = riderIdOf(i);
+    const rider = riderId && accounts.byId(riderId);
+    if (rider) add('passenger', 'passenger', rider.name || 'A passenger', 'Emergency contact', rider.emergencyName, rider.emergencyPhone);
+    const d = platform.drivers.get(i.driverId);
+    const account = d && accounts.forSubject('driver', d.id);
+    if (account) add('driver', 'driver', d.name, 'Emergency contact', account.emergencyName, account.emergencyPhone);
+    if (d?.onboarding) add('guarantor', 'driver', d.name, 'Guarantor', d.onboarding.guarantorName, d.onboarding.guarantorPhone);
+    for (const o of othersOf(orderOf(i))) {
+      const a = accounts.byId(o.id);
+      if (a) add(`other-${o.id}`, 'other', o.name, 'Emergency contact', a.emergencyName, a.emergencyPhone);
+    }
+    return list;
+  }
+
   // One line for a list. Phone numbers are only in the full record.
   function summary(i) {
     const o = orderOf(i);
@@ -78,7 +105,7 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
     const before = platform.incidents.filter((x) => x !== i);
     const out = {
       ...summary(i), location: i.location ?? null, moment: i.moment ? { ...i.moment, stage: STAGE[i.moment.state] ?? null } : null,
-      passenger: passengerOf(i), driver: driverOf(i), others: othersOf(o),
+      passenger: passengerOf(i), driver: driverOf(i), others: othersOf(o), contacts: contactsOf(i), answers: Object.entries(ANSWERS),
       // Where the car is now matters until the alert is closed.
       carNow: d?.location && i.status !== 'RESOLVED' ? { ref: d.mapRef, name: d.name, plate: d.plate, vehicleClass: d.vehicleClass, color: d.color, lat: d.location.lat, lng: d.location.lng, at: d.lastSeen } : null,
       trip: o ? {
@@ -108,7 +135,7 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
       x.presses > 1 ? line('Pressed again', `${x.presses} times in all, last at ${when(x.lastAt)}`) : null, line('Reason given', x.reason),
       ...block('WHERE', line('Phone location when pressed', spot(x.location), map(x.location)), line('Car when pressed', spot(x.moment?.car), map(x.moment?.car)),
         x.carNow ? line(`Car last seen ${when(x.carNow.at)}`, spot(x.carNow), map(x.carNow)) : null, line('Near', x.area, x.region)),
-      ...block('PASSENGER', line('Name', x.passenger?.name), line('Phone', x.passenger?.phone), line('Emergency contact', x.passenger?.emergencyName, x.passenger?.emergencyPhone)),
+      ...block('PASSENGER', line('Name', x.passenger?.name), line('Phone', x.passenger?.phone)),
       ...block('DRIVER AND VEHICLE', line('Name', x.driver?.name), line('Phone', x.driver?.phone), line('Plate', x.driver?.plate), line('Vehicle', x.driver?.vehicle, x.driver?.vehicleClass),
         line('Licence number', x.driver?.licenceNo), line('Works with', x.driver?.operator, x.driver?.operatorPhone)),
       ...block('TRIP', line('Reference', x.trip?.ref), line('Type', x.trip?.type), line('From', x.trip?.pickup.label, spot(x.trip?.pickup)), line('To', x.trip?.dropoff.label, spot(x.trip?.dropoff)),
@@ -116,6 +143,7 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
         line('Booked through', x.trip?.source, x.trip?.sourceRef)),
       ...block('PACKAGE', line('Contents', x.parcel?.description), line('Going to', x.parcel?.recipientName, x.parcel?.recipientPhone)),
       ...block('ALSO IN THE CAR', ...x.others.map((o) => [o.name, o.phone, `${o.from} to ${o.to}`].filter(Boolean).join(', '))),
+      ...block('EMERGENCY CONTACTS', ...x.contacts.map((c) => line(`${c.label} of ${c.person}`, c.name, c.phone, c.last && `${c.last.result.toLowerCase()} on ${when(c.last.at)}`))),
       `\nPrepared ${when(platform.now())} by the Junction safety desk.`,
     ].filter((s) => s !== null).join('\n');
   }
@@ -167,7 +195,17 @@ export function createSafety({ platform, fleet, accounts, documents, phoneOf }) 
     // What the person at the desk did: a call, a message or a note.
     log(id, body, who) {
       const i = find(id);
-      if (body.kind === 'note') record(i, who, 'Note', need(body.text, 500, 'Write the note'));
+      const contact = body.contact === undefined ? null : contactsOf(i).find((c) => c.key === body.contact);
+      if (contact) {
+        const them = `${contact.name}, ${contact.label.toLowerCase()} of ${contact.person}`;
+        if (body.kind === 'call') record(i, who, `Started a call to ${them}`);
+        else if (body.kind === 'message') record(i, who, `Prepared a text to ${them}`);
+        else if (body.kind === 'answer' && Object.hasOwn(ANSWERS, body.result)) {
+          const note = text(body.text, 500);
+          (i.contacted ??= []).push({ key: contact.key, at: platform.now(), by: who.name, result: body.result, note });
+          record(i, who, `${ANSWERS[body.result]}: ${them}`, note);
+        } else throw new AppError(400, 'bad_type', 'Choose what happened');
+      } else if (body.kind === 'note') record(i, who, 'Note', need(body.text, 500, 'Write the note'));
       else if (['call', 'message'].includes(body.kind) && Object.hasOwn(PEOPLE, body.person)) record(i, who, `${body.kind === 'call' ? 'Started a call to' : 'Sent a message to'} ${PEOPLE[body.person]}`);
       else throw new AppError(400, 'bad_type', 'Unknown entry');
       return detail(i);

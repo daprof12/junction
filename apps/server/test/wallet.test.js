@@ -110,6 +110,10 @@ test('a company sees only trips its drivers made while holding its cars', () => 
   const [row] = fleet.orders(company.id);
   assert.equal(row.driverName, 'C-1');
   assert.equal(row.pickup, undefined);
+  // The area at most, never the address the passenger typed.
+  fleet.areaOf = () => 'Wuse 2';
+  const shown = fleet.orders(company.id)[0];
+  assert.deepEqual([row.from, shown.from, shown.to], ['Area not known', 'Wuse 2', 'Wuse 2']);
 });
 
 const walletRide = (platform, rider = 'r1', key = 'x') => {

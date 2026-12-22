@@ -74,8 +74,8 @@ The diagram above is the target. In the prototype the driver first chooses how t
 
 | Choice | Asked at sign-up | Offers listed | Steps shown until they can drive |
 |---|---|---|---|
-| My own car | Name, licence, NIN, car details, fleet (optional) | None | Send documents and car papers, identity check |
-| A company car | Name, licence, NIN, years driving, home address, guarantor, staff number (optional) | Salary, commission, other | Documents, identity check, company gives a car, car papers and insurance |
+| My own car | Name, licence, NIN, emergency contact, car details, fleet (optional) | None | Send documents and car papers, identity check |
+| A company car | Name, licence, NIN, emergency contact, years driving, home address, guarantor, staff number (optional) | Salary, commission, other | Documents, identity check, company gives a car, car papers and insurance |
 | Drive to own | The same, without staff number | Drive to own | As above, with the deposit paid to the company |
 | Rent to drive | The same, without staff number | Rent to drive | As above, with the deposit paid to the company |
 
@@ -98,6 +98,8 @@ Each car is drawn in three-quarter view. Its livery says who looks after it:
 
 A company owner sets the colour and logo under Settings once the company is verified. In the demo, two demo cars stand in for managed cars.
 
+While a request waits, the driver’s phone rings and vibrates until they answer or the 15 seconds end. They can switch this off under **How you work**. The request shows the passenger’s first name and rating, or “New passenger” when no driver has rated them yet.
+
 Tapping a car opens a card with the vehicle, distance, features, price to the current destination and **Book this car**. That driver is asked first; if they do not accept, the next nearest driver is asked. Shared rides and deliveries cannot be booked from the card: it leads to their own steps.
 
 ## 5. Cancellation, safety, payment, dispute
@@ -108,7 +110,7 @@ Tapping a car opens a card with the vehicle, distance, features, price to the cu
 | Rider cancels more than 2 min after acceptance | Small published fee, paid to driver |
 | Driver cancels | Order returns to search; counts toward reliability |
 | Rider no-show | Driver waits 5 min from arrival, then may cancel with fee |
-| SOS | Incident, emergency number 112 shown, safety agent calls, trip evidence frozen |
+| SOS | Incident, emergency number 112 shown, safety agent calls the passenger or driver, then calls or texts their emergency contact (and a driver's guarantor) and records whether they answered, trip evidence frozen |
 | Cash trip | Driver confirms cash received; platform fee recorded as driver receivable |
 | Digital trip | Provider splits at source; our system records, never holds |
 | Fare dispute | Show agreed fare, route, timeline; refund through provider |
@@ -156,13 +158,13 @@ Built in the prototype:
 |---|---|
 | Rider | Phone and code, address search and movable pin (built-in list of Abuja places), home with live map, options, offer a price, searching, no driver, assigned, PIN, on trip, receipt, rating, trip history, trip detail and report, SOS, support, account, profile and saved places, delete account |
 | Driver | Phone and code, sign-up, document upload, review status, offline/online, offer, pickup, PIN, trip, completion, rating, trip history, earnings, work plans, bonuses, SOS, support, account, name and vehicle editing, delete account |
-| Company | Phone and code, registration, document upload, overview, vehicles (edit, remove), plans (close), campaigns, applications, drivers and payments, safety, support and trip reports, company details, team and roles, activity log |
+| Company | Phone and code, registration, document upload, home, cars, drivers, applications, offers, bonuses, trips, earnings, wallet, Junction service, help and safety, settings, team and roles, activity log. See [company screens](11-fleet-platform.md) |
 | Shared ride | Rider: share tab, seat prices, co-passengers, car chat, not-on-the-list alert, trip link, follow-a-trip page. Driver: opt-in, add-passenger request, numbered stops, per-passenger PIN and drop-off |
 | Admin | Document review, verification queue, SOS, trip reports, support, live trips and map, pricing, partners (add, keys, testing or live), audit log |
 | Partner | Sign-in, setup steps, keys, drivers, statement and CSV, messages |
 | Managed fleet | Owner: request and statement. Operations: Fleet tab. Insurer and workshop desk. Driver: My car |
 
-Not built: splash and language, permissions, wallet, help articles, phone number change, notifications, payouts, driver "connected sources" and settings, company live map, charging view, earnings and statements.
+Not built: splash and language, permissions, wallet, help articles, phone number change, notifications, payouts, driver "connected sources" and settings, company live map, charging view.
 
 ## Shared ride flow (implemented)
 
@@ -213,7 +215,7 @@ On the Live screen, Safety and support staff and administrators can send a waiti
 
 ## Company order list (implemented)
 
-Each company has an Orders tab showing trips its drivers made while holding its cars: driver, plate, distance, fare, status and the company commission. Rider identity and addresses are not shown.
+Each company has a Trips page showing trips its drivers made while holding its cars: driver, plate, areas, distance, fare, status and the company commission. Passenger names and exact addresses are never sent, on screen or through the fleet API. The list holds the latest 200; Earnings counts every trip.
 
 ### Paystack (implemented, not yet run against Paystack itself)
 

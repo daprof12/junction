@@ -26,7 +26,12 @@ function setup({ costsBy = 'owner', service = 'full' } = {}) {
   fleet.review('company', company.id, true);
   const car = fleet.addVehicle(company.id, { plate: 'abc-1', model: 'Corolla', vehicleClass: 'economy' });
   const agreement = managed.request(company.id, { service });
+  // The owner is never sent terms with a fee nobody chose.
+  if (service === 'full') refused(() => managed.decide(agreement.id, { approve: true, costsBy }), 'bad_fee');
+  else refused(() => managed.decide(agreement.id, { approve: true, costsBy }), 'bad_amount');
   managed.decide(agreement.id, { approve: true, feeBps: 2000, placementFeeKobo: 500000, costsBy });
+  refused(() => managed.handover(car.id, { odometerKm: 1, checks, condition: 'ok' }), 'no_agreement'); // not before the owner accepts
+  managed.answer(company.id, { accept: true, offeredAt: agreement.offeredAt });
   const insurer = managed.addVendor({ kind: 'insurer', name: 'Cover Co', contactName: 'I', phone: '1' });
   const workshop = managed.addVendor({ kind: 'workshop', name: 'Fix Co', contactName: 'W', phone: '2' });
   const driver = platform.addDriver({ name: 'Ben Obi', plate: 'NONE', verified: true });
@@ -207,6 +212,9 @@ test('over HTTP: the owner can watch but not change, and partners see only their
     const id = managed.agreementFor(owner.company.id).id;
     assert.equal((await call('POST', `/v1/admin/fleet/agreements/${id}`, owner.token, { approve: true })).status, 403);
     await call('POST', `/v1/admin/fleet/agreements/${id}`, admin, { approve: true, feeBps: 1500, costsBy: 'junction' });
+    const { offeredAt } = (await call('GET', '/v1/company/managed', owner.token)).data.agreement;
+    assert.equal((await call('POST', '/v1/company/managed', owner.token, { accept: true, offeredAt: offeredAt - 1 })).data.error.code, 'terms_changed');
+    assert.equal((await call('POST', '/v1/company/managed', owner.token, { accept: true, offeredAt })).data.status, 'ACTIVE');
     await call('POST', `/v1/admin/fleet/cars/${car.id}/handover`, admin, { odometerKm: 10, checks, condition: 'ok' });
     assert.equal((await call('POST', `/v1/company/vehicles/${car.id}/retire`, owner.token, {})).data.error.code, 'managed');
     assert.equal((await call('POST', '/v1/company/plans', owner.token, {})).status, 409);

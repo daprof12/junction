@@ -14,7 +14,7 @@ const fromJson = (text) => JSON.parse(text, decode);
 
 const FIELDS = {
   platform: ['drivers', 'orders', 'idem', 'ledger', 'incidents', 'tariff', 'partnerSettings'],
-  fleet: ['companies', 'vehicles', 'plans', 'applications', 'contracts', 'tickets', 'notes', 'audit', 'activity'],
+  fleet: ['companies', 'vehicles', 'plans', 'applications', 'contracts', 'tickets', 'faults', 'notes', 'audit', 'activity'],
   campaigns: ['all', 'progress', 'awards'],
   accounts: ['accounts', 'deleted'],
   documents: ['items', 'media', 'avatars'],

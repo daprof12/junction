@@ -61,6 +61,14 @@ export class Pool {
     return Math.round(((4.8 * 5 + stars.reduce((a, b) => a + b, 0)) / (5 + stars.length)) * 10) / 10;
   }
 
+  // What a driver sees of the passenger asking for a ride: first name, and a rating once a driver has given one.
+  passenger(riderId) {
+    const who = riderId && this.identity(riderId);
+    if (!who?.name) return null;
+    const rated = [...this.platform.orders.values()].some((o) => o.riderId === riderId && o.ratings?.driver);
+    return { name: first(who.name), rating: rated ? this.riderRating(riderId) : null };
+  }
+
   // ---- booking ----
   #price(vehicleClass, km, seats) {
     const solo = this.platform.fare(vehicleClass, km, minutesFor(km));
@@ -92,9 +100,11 @@ export class Pool {
       options: Object.keys(SEATS).filter((c) => km <= (c === 'keke' ? 10 : 100)).map((vehicleClass) => {
         const { solo, fare } = this.#price(vehicleClass, km, seats);
         const probe = { riderId, vehicleClass, seats, pickup: from, dropoff: to, km, excluded: new Set(), verifiedOnly: body.verifiedOnly === true };
-        const joining = [...this.groups.values()].filter((g) => this.#fit(g, probe)).length;
+        const joining = [...this.groups.values()].map((group) => ({ group, route: this.#fit(group, probe) })).filter((x) => x.route).sort((a, b) => a.route.addedKm - b.route.addedKm);
         const free = this.#freeCars(probe, RULES.radiiKm.at(-1)).length;
-        return { vehicleClass, fareKobo: fare, soloKobo: solo, carsGoingYourWay: joining, available: joining + free > 0 };
+        return { vehicleClass, fareKobo: fare, soloKobo: solo, carsGoingYourWay: joining.length, available: joining.length + free > 0,
+          // Seats open right now in the car they would join, or in a new one.
+          seatsTotal: SEATS[vehicleClass], seatsFree: joining.length ? this.#seatsFree(joining[0].group, vehicleClass) : SEATS[vehicleClass] };
       }),
     };
   }
@@ -264,7 +274,8 @@ export class Pool {
     const before = riding ? this.#stops(group).findIndex((s) => s.orderId === order.id) : -1;
     return {
       seats: order.seats, soloKobo: order.estimateKobo, verifiedOnly: order.verifiedOnly,
-      seatsFree: riding && d ? this.#seatsFree(group, d.vehicleClass) : null,
+      // Counted from the moment a driver is asked, because the seat is held from then.
+      seatsTotal: SEATS[order.vehicleClass], seatsFree: d && (riding || order.offer) ? this.#seatsFree(group, d.vehicleClass) : null,
       stopsBeforeYou: before < 0 ? null : before,
       others: riding && group ? this.#members(group).filter((o) => o.id !== order.id && RIDING.includes(o.state))
         .map((o) => ({ orderId: o.id, ...this.#person(o), inCar: o.state === 'IN_PROGRESS' })) : [],
@@ -282,7 +293,7 @@ export class Pool {
       pickup: o.pickup, dropoff: o.dropoff,
     });
     return {
-      accepts: !!d.shared, seatsFree: this.#seatsFree(group, d.vehicleClass),
+      accepts: !!d.shared, seatsFree: this.#seatsFree(group, d.vehicleClass), seatsTotal: SEATS[d.vehicleClass],
       riders: members.filter((o) => RIDING.includes(o.state)).map(detail),
       stops: this.#stops(group).map((s) => ({ orderId: s.orderId, type: s.type, name: this.#person(s.order).name, label: s.point.label, lat: s.point.lat, lng: s.point.lng })),
       request: pending ? {

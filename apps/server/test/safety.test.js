@@ -47,7 +47,7 @@ test('an SOS carries the trip, both people, the time and the places', async (t) 
   assert.equal(x.raisedBy, 'passenger');
   assert.equal(x.passenger.name, 'Bola Eze');
   assert.equal(x.passenger.phone, '+2348030000222');
-  assert.equal(x.passenger.emergencyPhone, '+2348030009999');
+  assert.deepEqual(x.contacts.map((c) => [c.side, c.name, c.phone, c.last]), [['passenger', 'Ada Eze', '+2348030009999', null]]);
   assert.deepEqual([x.driver.name, x.driver.plate, x.driver.vehicle, x.driver.licenceNo], ['Musa Bello', 'ABC-123', 'Silver Toyota Corolla', 'LIC-7']);
   assert.deepEqual([x.trip.pickup.label, x.trip.dropoff.label, x.moment.stage], ['Wuse 2', 'Central Business District', 'Driver on the way to pickup']);
   assert.deepEqual([x.location.lat, x.moment.car.lat, x.carNow.lat], [9.07, FROM.lat, 9.06], 'where it was pressed, the car then, the car now');
@@ -109,4 +109,42 @@ test('the desk logs calls, hands over to police and closes with an outcome', asy
   assert.deepEqual(closed.history.map((h) => h.action), ['Closed: Handed to the police', 'Reported to the police', 'Started a call to the passenger', 'Took charge']);
   const audit = (await call('GET', '/v1/admin/audit', null, owner)).data;
   assert.ok(JSON.stringify(audit).includes('reported to the police'));
+});
+
+test('the desk can reach emergency contacts on both sides and keeps what they said', async (t) => {
+  const { platform, call, owner, member, rider, order } = await trip(t);
+  const { demoCode } = (await call('POST', '/v1/auth/start', { role: 'driver', phone: '08030000333' })).data;
+  const up = (await call('POST', '/v1/auth/verify', { role: 'driver', phone: '08030000333', code: demoCode })).data.token;
+  const about = { onboarding: 'find_car', vehicleClass: 'economy', yearsDriving: 3, address: 'Wuse 2', guarantorName: 'Grace Bello', guarantorPhone: '08030000444', name: 'Sani Ado', licenceNo: 'L9', ninLast4: '1234' };
+  assert.equal((await call('POST', '/v1/auth/register-driver', about, up)).status, 400, 'a new driver gives an emergency contact');
+  assert.equal((await call('POST', '/v1/auth/register-driver', { ...about, emergencyName: 'Me', emergencyPhone: '08030000333' }, up)).status, 400, 'not their own number');
+  const made = (await call('POST', '/v1/auth/register-driver', { ...about, emergencyName: 'Zainab Ado', emergencyPhone: '08030000555' }, up)).data;
+  assert.equal((await call('GET', '/v1/drivers/me/state', null, made.token)).data.needsContact, false);
+  const driver = [...platform.drivers.values()].at(-1);
+  driver.verified = true;
+  assert.equal((await call('POST', '/v1/me/profile', { emergencyName: 'Zainab A', emergencyPhone: '08030000556' }, made.token)).status, 200);
+  assert.deepEqual([driver.name, driver.verified], ['Sani Ado', true], 'changing the contact does not send the driver back for review');
+
+  await call('POST', `/v1/orders/${order.id}/sos`, {}, rider);
+  platform.incidents[0].driverId = driver.id;
+  const at = `/v1/admin/incidents/${platform.incidents[0].id}`;
+  const safety = await member('Sade', 'safety');
+  const x = (await call('GET', at, null, safety)).data;
+  assert.deepEqual(x.contacts.map((c) => [c.key, c.label, c.name, c.phone]), [
+    ['passenger', 'Emergency contact', 'Ada Eze', '+2348030009999'],
+    ['driver', 'Emergency contact', 'Zainab A', '+2348030000556'],
+    ['guarantor', 'Guarantor', 'Grace Bello', '+2348030000444'],
+  ]);
+  for (const secret of ['SOS', 'Wuse', driver.name]) assert.ok(!x.contacts[0].text.includes(secret), `the ready text leaves out ${secret}`);
+
+  const log = (body, who = safety) => call('POST', `${at}/log`, body, who);
+  assert.equal((await log({ kind: 'call', contact: 'passenger' }, await member('Femi', 'finance'))).status, 403);
+  assert.equal((await log({ kind: 'call', contact: 'nobody' })).status, 400);
+  assert.equal((await log({ kind: 'answer', contact: 'passenger', result: 'constructor' })).status, 400);
+  await log({ kind: 'call', contact: 'passenger' });
+  await log({ kind: 'message', contact: 'passenger' });
+  const after = (await log({ kind: 'answer', contact: 'passenger', result: 'answered', text: 'She is home' })).data;
+  assert.deepEqual([after.contacts[0].last.result, after.contacts[0].last.note, after.contacts[0].last.by], ['Answered', 'She is home', 'Sade']);
+  assert.deepEqual(after.history.map((h) => h.action), ['Answered: Ada Eze, emergency contact of Bola Eze', 'Prepared a text to Ada Eze, emergency contact of Bola Eze', 'Started a call to Ada Eze, emergency contact of Bola Eze']);
+  assert.ok(after.report.includes('Grace Bello') && after.report.includes('answered on'), 'the report has the contacts');
 });

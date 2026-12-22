@@ -29,10 +29,12 @@ export async function accountRoutes({ req, path, query, body, platform, fleet, a
     else if (body.onboarding === undefined) subject = createDriver(body);
     else {
       const { onboarding, planId, car } = checkSignUp(fleet, body, account.phone);
+      const contact = accounts.contact(body, account.phone);
       // With a company's car there are no vehicle details yet; they arrive with the car.
       subject = createDriver(planId || onboarding.kind === 'find_car' ? { ...body, needsVehicle: true, plate: '', make: '', model: '', color: '', partnerId: null, ev: false, rangeKm: 0, features: [], vehicleClass: car?.vehicleClass ?? body.vehicleClass } : { ...body, needsVehicle: false });
       subject.onboarding = onboarding;
       if (planId) fleet.apply(subject.id, planId, true, car.id);
+      Object.assign(account, contact);
     }
     account.subjectId = subject.id;
     account.name = subject.name;
@@ -46,7 +48,8 @@ export async function accountRoutes({ req, path, query, body, platform, fleet, a
     const name = who.role === 'driver' ? platform.driver(who.id).name : who.role === 'company' ? fleet.company(who.id).name : account?.name;
     return {
       role: who.role, name: name ?? '', phone: (who.role === 'company' && who.actor !== 'owner' ? who.actor : account?.phone) ?? null,
-      ...(who.role === 'rider' && { email: account?.email ?? '', emergencyName: account?.emergencyName ?? '', emergencyPhone: account?.emergencyPhone ?? '', incomplete: accounts.incomplete(who.id), home: account?.home ?? '', work: account?.work ?? '' }),
+      ...(who.role !== 'company' && { emergencyName: account?.emergencyName ?? '', emergencyPhone: account?.emergencyPhone ?? '' }),
+      ...(who.role === 'rider' && { email: account?.email ?? '', incomplete: accounts.incomplete(who.id), home: account?.home ?? '', work: account?.work ?? '' }),
     };
   }
   if (who.role === 'company') throw new AppError(403, 'forbidden', 'Wrong account type');

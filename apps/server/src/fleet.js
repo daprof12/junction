@@ -16,6 +16,10 @@ export const PLAN_TYPES = ['drive_to_own', 'rent_to_drive', 'commission', 'salar
 export const USAGES = ['self', 'managed', 'recruit'];
 // Cars that can be listed before anyone has checked who is listing them.
 const UNCHECKED_CARS = 20;
+// Papers an owner keeps an eye on, and what each is called.
+export const CARE = { insurance: 'Insurance', roadworthiness: 'Roadworthiness', licence: 'Vehicle licence', service: 'Next service' };
+const CARE_WARN_MS = 30 * 86_400_000;
+const FAULTS = ['fault', 'accident'];
 const PERIOD_MS = { day: 86_400_000, week: 604_800_000 };
 const MAX_COMMISSION_BPS = 4000;
 
@@ -47,10 +51,14 @@ export class Fleet {
     this.applications = new Map();
     this.contracts = new Map();
     this.tickets = new Map();
+    this.faults = new Map(); // what drivers report about cars their owner looks after
     this.notes = []; // { companyId, driverId, text, at }
     this.audit = [];
     this.activity = []; // what company staff did
     this.onVerified = [];
+    // A car its owner has taken off the road takes no work.
+    const before = platform.blocker;
+    platform.blocker = (d) => before?.(d) ?? this.#offRoad(d);
     platform.onComplete.push((order, driver) => this.#tripDone(order, driver));
   }
 
@@ -203,9 +211,87 @@ export class Fleet {
     v.media = v.media.filter((m) => m.id !== mediaId);
   }
 
+  // ---- looking after a car ----
+  setCare(companyId, vehicleId, body) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    const care = { ...v.care };
+    for (const key of Object.keys(CARE)) {
+      if (body[key] === undefined) continue;
+      const value = String(body[key]);
+      const at = Date.parse(`${value}T23:59:59+01:00`); // the whole last day counts
+      if (value && (!/^\d{4}-\d{2}-\d{2}$/.test(value) || Number.isNaN(at))) throw new AppError(400, 'bad_date', `Check the date for ${CARE[key].toLowerCase()}`);
+      if (value) care[key] = at;
+      else delete care[key];
+    }
+    v.care = care;
+    return this.careOf(v);
+  }
+
+  careOf(v) {
+    const now = this.now();
+    return Object.entries(CARE).map(([key, label]) => {
+      const until = v.care?.[key] ?? null;
+      return { key, label, until, state: !until ? 'unknown' : until < now ? 'late' : until - now < CARE_WARN_MS ? 'soon' : 'ok' };
+    });
+  }
+
+  #offRoad(d) {
+    if (d.bot) return null;
+    const contract = this.activeContract(d.id);
+    const off = contract && this.vehicles.get(contract.vehicleId)?.offRoad;
+    return off ? `${this.company(contract.companyId).name} has taken your car off the road: ${off.reason}` : null;
+  }
+
+  setOffRoad(companyId, vehicleId, { off, reason }) {
+    const v = this.#ownVehicle(companyId, vehicleId);
+    if (!['AVAILABLE', 'ASSIGNED'].includes(v.status)) throw new AppError(409, 'vehicle_unavailable', 'This car is no longer in your fleet');
+    if (off !== true) {
+      delete v.offRoad;
+      return v;
+    }
+    const why = text(reason, 'Reason', 200);
+    const contract = [...this.contracts.values()].find((c) => c.vehicleId === v.id && c.status === 'ACTIVE');
+    const driver = contract && this.platform.driver(contract.driverId);
+    if (driver?.lock) throw new AppError(409, 'busy', 'The car is on a trip. Try again when it ends.');
+    if (driver) driver.online = false;
+    v.offRoad = { reason: why, at: this.now() };
+    return v;
+  }
+
+  // What a driver of an owner-run car sees and can report.
+  driverCar(driverId) {
+    const contract = this.activeContract(driverId);
+    if (!contract) return { car: null, reports: [] };
+    const v = this.vehicles.get(contract.vehicleId);
+    return {
+      car: { plate: v.plate, model: v.model, runBy: this.company(contract.companyId).name, care: this.careOf(v), offRoad: v.offRoad ?? null },
+      reports: [...this.faults.values()].filter((f) => f.driverId === driverId && f.companyId === contract.companyId).slice(-5).reverse(),
+    };
+  }
+
+  reportFault(driverId, { type, note }) {
+    const contract = this.activeContract(driverId);
+    if (!contract) throw new AppError(409, 'no_contract', 'You are not driving a company’s car');
+    if (!FAULTS.includes(type)) throw new AppError(400, 'bad_type', 'Say whether it is a fault or an accident');
+    if ([...this.faults.values()].filter((f) => f.driverId === driverId && f.status === 'NEW').length >= 5) throw new AppError(429, 'too_many', 'Your earlier reports are still being looked at');
+    const fault = {
+      id: randomUUID(), companyId: contract.companyId, vehicleId: contract.vehicleId, driverId, type,
+      note: text(note, 'What is wrong', 500), status: 'NEW', answer: '', at: this.now(), closedAt: null,
+    };
+    this.faults.set(fault.id, fault);
+    return fault;
+  }
+
+  closeFault(companyId, faultId, { answer }) {
+    const fault = find(this.faults, faultId, 'Report');
+    if (fault.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your report');
+    if (fault.status !== 'NEW') throw new AppError(409, 'bad_state', 'This report is already closed');
+    return Object.assign(fault, { status: 'HANDLED', answer: text(answer, 'What you did', 300), closedAt: this.now() });
+  }
+
   // Cars a new driver can ask for, with the company that owns each. No plates.
   freeCars() {
-    return [...this.vehicles.values()].filter((v) => v.status === 'AVAILABLE' && this.companies.get(v.companyId)?.status === 'VERIFIED')
+    return [...this.vehicles.values()].filter((v) => v.status === 'AVAILABLE' && !v.offRoad && this.companies.get(v.companyId)?.status === 'VERIFIED')
       .map((v) => ({
         id: v.id, companyId: v.companyId, companyName: this.company(v.companyId).name, vehicleClass: v.vehicleClass,
         make: v.make, model: v.model, color: v.color, ev: v.ev, fuel: fuelOf(v.fuel, v.ev), features: v.features, media: v.media ?? [], brand: companyBrand(this.company(v.companyId)),
@@ -303,7 +389,43 @@ export class Fleet {
     return application;
   }
 
-  decide(companyId, applicationId, { approve, vehicleId }) {
+  // A driver may change their mind until the company has answered.
+  withdraw(driverId, applicationId) {
+    const application = find(this.applications, applicationId, 'Application');
+    if (application.driverId !== driverId) throw new AppError(403, 'not_yours', 'Not your application');
+    if (application.status !== 'APPLIED') throw new AppError(409, 'bad_state', 'This application was already answered');
+    application.status = 'WITHDRAWN';
+    return application;
+  }
+
+  // The driver asks to stop. The company still ends the contract, once the car is back.
+  giveNotice(driverId, { reason }) {
+    const contract = this.activeContract(driverId);
+    if (!contract) throw new AppError(409, 'no_contract', 'You have no contract to end');
+    contract.notice ??= { reason: text(reason, 'Reason', 200), at: this.now() };
+    return this.statement(contract);
+  }
+
+  cancelNotice(driverId) {
+    const contract = this.activeContract(driverId);
+    if (contract) delete contract.notice;
+    return { ok: true };
+  }
+
+  // Which of a company's contracts a driver was working under at a moment, if any.
+  contractAt(companyId, driverId, at) {
+    return [...this.contracts.values()].find((c) => c.companyId === companyId && c.driverId === driverId && at >= c.startedAt && at <= (c.endedAt ?? Infinity)) ?? null;
+  }
+
+  // How the car was when it changed hands. Optional, but it settles arguments later.
+  #condition(record) {
+    if (!record) return null;
+    const km = Number(record.odometerKm);
+    if (!Number.isInteger(km) || km < 0 || km > 2_000_000) throw new AppError(400, 'bad_odometer', 'Enter the odometer reading in km');
+    return { odometerKm: km, condition: text(record.condition, 'Condition of the car', 300), at: this.now() };
+  }
+
+  decide(companyId, applicationId, { approve, vehicleId, handover }) {
     this.#verified(companyId);
     const application = find(this.applications, applicationId, 'Application');
     if (application.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your application');
@@ -317,17 +439,20 @@ export class Fleet {
     if (driver.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
     if (this.activeContract(driver.id)) throw new AppError(409, 'has_contract', 'Driver already has a contract');
     const vehicle = find(this.vehicles, vehicleId, 'Vehicle');
-    if (vehicle.companyId !== companyId || vehicle.status !== 'AVAILABLE') {
+    if (vehicle.companyId !== companyId || vehicle.status !== 'AVAILABLE' || vehicle.offRoad) {
       throw new AppError(409, 'vehicle_unavailable', 'Choose one of your available vehicles');
     }
+    const given = this.#condition(handover);
     const contract = {
-      id: randomUUID(), companyId, driverId: driver.id, vehicleId, terms: application.terms, agreed: application.agreed,
+      id: randomUUID(), companyId, driverId: driver.id, ...(given && { given }), vehicleId, terms: application.terms, agreed: application.agreed,
       status: 'ACTIVE', startedAt: this.now(), endedAt: null, paidKobo: application.terms.depositKobo,
       commissionKobo: 0, payments: [],
     };
     this.contracts.set(contract.id, contract);
     vehicle.status = 'ASSIGNED';
     application.status = 'APPROVED';
+    // One driver, one car: other companies stop waiting for them.
+    for (const a of this.applications.values()) if (a.driverId === driver.id && a.status === 'APPLIED') a.status = 'WITHDRAWN';
     Object.assign(driver, {
       partnerId: companyId, plate: vehicle.plate, vehicleClass: vehicle.vehicleClass,
       ev: vehicle.ev, fuel: fuelOf(vehicle.fuel, vehicle.ev), rangeKm: vehicle.rangeKm, hasVehicle: true, features: vehicle.features,
@@ -339,6 +464,12 @@ export class Fleet {
 
   activeContract(driverId) {
     return [...this.contracts.values()].find((c) => c.driverId === driverId && c.status === 'ACTIVE') ?? null;
+  }
+
+  // Who the driver calls about the car. Private owners are reached through Junction.
+  #phoneFor(contract) {
+    const c = this.company(contract.companyId);
+    return contract.status === 'ACTIVE' && c.type !== 'private_owner' && !this.vehicles.get(contract.vehicleId).managed ? c.phone : null;
   }
 
   // What the driver owes (or, for salary, has been paid) as of now.
@@ -354,7 +485,8 @@ export class Fleet {
       contractId: contract.id, status: contract.status, terms: t, agreed: contract.agreed ?? null, startedAt: contract.startedAt, endedAt: contract.endedAt,
       // When the next rent or instalment falls due.
       nextDueAt: contract.status === 'ACTIVE' && t.period && !(t.type === 'drive_to_own' && chargedKobo >= t.totalKobo) ? contract.startedAt + periods * PERIOD_MS[t.period] : null,
-      plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name,
+      plate: this.vehicles.get(contract.vehicleId).plate, companyName: this.company(contract.companyId).name, companyPhone: this.#phoneFor(contract), notice: contract.notice ?? null,
+      given: contract.given ?? null, returned: contract.returned ?? null, said: contract.said ?? [],
       chargedKobo, paidKobo: contract.paidKobo,
       arrearsKobo: salary ? 0 : Math.max(0, chargedKobo - contract.paidKobo),
       toOwnKobo: t.type === 'drive_to_own' ? Math.max(0, t.totalKobo - contract.paidKobo) : null,
@@ -364,17 +496,17 @@ export class Fleet {
 
   // Rent and instalments that fell due between two moments, for the driver's own sums.
   dueBetween(driverId, from, to) {
-    let kobo = 0;
-    for (const c of this.contracts.values()) {
-      const t = c.terms;
-      if (c.driverId !== driverId || !['rent_to_drive', 'drive_to_own'].includes(t.type)) continue;
-      const last = Math.min(to, c.endedAt ?? Infinity);
-      // How many payments had fallen due by a moment; the first is due at the start.
-      const by = (at) => (at < c.startedAt ? 0 : Math.floor((at - c.startedAt) / PERIOD_MS[t.period]) + 1);
-      const charged = (n) => (t.type === 'drive_to_own' ? Math.min(t.totalKobo - t.depositKobo, n * t.periodKobo) : n * t.periodKobo);
-      if (last >= from) kobo += charged(by(last)) - charged(by(from - 1));
-    }
-    return kobo;
+    return [...this.contracts.values()].filter((c) => c.driverId === driverId).reduce((n, c) => n + this.dueFor(c, from, to), 0);
+  }
+
+  dueFor(c, from, to) {
+    const t = c.terms;
+    if (!['rent_to_drive', 'drive_to_own'].includes(t.type)) return 0;
+    const last = Math.min(to, c.endedAt ?? Infinity);
+    // How many payments had fallen due by a moment; the first is due at the start.
+    const by = (at) => (at < c.startedAt ? 0 : Math.floor((at - c.startedAt) / PERIOD_MS[t.period]) + 1);
+    const charged = (n) => (t.type === 'drive_to_own' ? Math.min(t.totalKobo - t.depositKobo, n * t.periodKobo) : n * t.periodKobo);
+    return last >= from ? charged(by(last)) - charged(by(from - 1)) : 0;
   }
 
   // The company records money it has received (or, for salary, paid). `ref` stops double entry.
@@ -391,21 +523,50 @@ export class Fleet {
     }
     contract.paidKobo += amount;
     const feeKobo = this.paymentFee?.(contract, amount) ?? 0; // our commission, fixed at the time
+    contract.said = (contract.said ?? []).filter((x) => x.ref !== reference);
     contract.payments.push({ ref: reference, amountKobo: amount, method: text(method, 'Method', 20, false) || 'transfer', at: this.now(), ...(feeKobo && { feeKobo }) });
     if (t.type === 'drive_to_own' && contract.paidKobo === t.totalKobo) {
       contract.status = 'COMPLETED';
       contract.endedAt = this.now();
       this.vehicles.get(contract.vehicleId).status = 'OWNED_BY_DRIVER';
+      // The car and its driver are independent from now on.
+      this.platform.driver(contract.driverId).partnerId = null;
     }
     return this.statement(contract);
   }
 
-  endContract(companyId, contractId) {
+  // A driver says money is on its way or already sent. Nothing changes until the company confirms it.
+  sayPaid(driverId, contractId, { amountKobo, ref }) {
+    const contract = find(this.contracts, contractId, 'Contract');
+    if (contract.driverId !== driverId) throw new AppError(403, 'not_yours', 'Not your contract');
+    if (contract.status === 'COMPLETED' || contract.terms.type === 'salary') throw new AppError(409, 'bad_state', 'There is nothing to pay on this contract');
+    const said = { ref: text(ref, 'Payment reference', 40), amountKobo: money(amountKobo, 'Amount', true), at: this.now() };
+    if (contract.payments.some((p) => p.ref === said.ref)) throw new AppError(409, 'duplicate', 'That payment is already recorded');
+    contract.said ??= [];
+    if (!contract.said.some((x) => x.ref === said.ref)) {
+      if (contract.said.length >= 5) throw new AppError(429, 'too_many', 'Wait for the company to check the payments you already told them about');
+      contract.said.push(said);
+    }
+    return this.statement(contract);
+  }
+
+  refusePayment(companyId, contractId, { ref, reason }) {
+    const contract = find(this.contracts, contractId, 'Contract');
+    if (contract.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your contract');
+    text(reason, 'Reason', 200); // the driver is told
+    if (!contract.said?.some((x) => x.ref === ref)) throw new AppError(404, 'not_found', 'Payment not found');
+    contract.said = contract.said.filter((x) => x.ref !== ref);
+    return this.statement(contract);
+  }
+
+  endContract(companyId, contractId, { returned } = {}) {
     const contract = find(this.contracts, contractId, 'Contract');
     if (contract.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not your contract');
     if (contract.status !== 'ACTIVE') throw new AppError(409, 'bad_state', `Contract is ${contract.status}`);
     const driver = this.platform.driver(contract.driverId);
     if (driver.lock) throw new AppError(409, 'busy', 'Driver is on a trip');
+    const back = this.#condition(returned);
+    if (back) contract.returned = back;
     contract.status = 'ENDED';
     contract.endedAt = this.now();
     this.vehicles.get(contract.vehicleId).status = 'AVAILABLE';
@@ -425,14 +586,15 @@ export class Fleet {
 
   // ---- company dashboard and CRM ----
   // Trips by the company's drivers while they held its car. Riders and places are not included.
+  // A passenger's address can be their home, so a company gets the area and never the address.
   orders(companyId) {
-    const contracts = [...this.contracts.values()].filter((c) => c.companyId === companyId);
+    const near = (point) => this.areaOf?.(point) || 'Area not known';
     return [...this.platform.orders.values()].flatMap((o) => {
-      const c = contracts.find((x) => x.driverId === o.driverId && o.createdAt >= x.startedAt && o.createdAt <= (x.endedAt ?? Infinity));
+      const c = o.driverId && this.contractAt(companyId, o.driverId, o.createdAt);
       if (!c) return [];
       return [{
         id: o.id.slice(0, 8).toUpperCase(), at: o.createdAt, state: o.state, mode: o.mode, driverName: this.platform.driver(o.driverId).name,
-        from: o.pickup.label ?? 'Pickup', to: o.dropoff.label ?? 'Drop-off', plate: this.vehicles.get(c.vehicleId)?.plate ?? '', km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo,
+        from: near(o.pickup), to: near(o.dropoff), plate: this.vehicles.get(c.vehicleId)?.plate ?? '', km: Math.round(o.km * 10) / 10, fareKobo: o.fareKobo,
         commissionKobo: o.planCommissionKobo ?? 0,
       }];
     }).sort((a, b) => b.at - a.at).slice(0, 200);
@@ -444,17 +606,28 @@ export class Fleet {
     const person = (id) => {
       const d = this.platform.driver(id);
       return {
-        driverId: id, name: d.name, verified: d.verified, online: d.online, onTrip: !!d.lock, trips: d.completed,
-        earningsKobo: d.earningsKobo, notes: this.notes.filter((n) => n.companyId === companyId && n.driverId === id),
+        driverId: id, name: d.name, verified: d.verified, rejection: d.rejection, trips: d.completed, rating: d.rating, notes: this.notes.filter((n) => n.companyId === companyId && n.driverId === id),
       };
     };
     const contracts = own(this.contracts);
+    const trips = new Map();
+    for (const o of this.platform.orders.values()) {
+      const c = o.state === 'COMPLETED' && this.contractAt(companyId, o.driverId, o.createdAt);
+      if (c) trips.set(c.id, (trips.get(c.id) ?? 0) + 1);
+    }
+    // A driver's movements and phone are the company's business only while they hold its car.
+    const now = (c) => {
+      if (c.status !== 'ACTIVE') return { online: false, onTrip: false, area: '', phone: null, blocked: false };
+      const d = this.platform.driver(c.driverId);
+      return { online: d.online, onTrip: !!d.lock, area: d.online ? this.areaOf?.(d.location) ?? '' : '', phone: this.phoneOf?.(d.id) ?? null, blocked: !d.verified || !!this.platform.blocker?.(d) };
+    };
     return {
       company,
-      vehicles: own(this.vehicles),
+      vehicles: own(this.vehicles).map((v) => ({ ...v, care: this.careOf(v) })),
       plans: own(this.plans),
       applications: own(this.applications).filter((a) => a.status === 'APPLIED').map((a) => ({ ...a, driver: { ...person(a.driverId), signUp: this.platform.driver(a.driverId).onboarding } })),
-      drivers: contracts.map((c) => ({ ...person(c.driverId), contract: this.statement(c) })),
+      drivers: contracts.map((c) => ({ ...person(c.driverId), ...now(c), trips: trips.get(c.id) ?? 0, contract: this.statement(c) })),
+      faults: own(this.faults).slice(-50).reverse().map((f) => ({ ...f, driverName: this.platform.driver(f.driverId).name, plate: this.vehicles.get(f.vehicleId).plate })),
       incidents: this.incidentsFor(companyId),
       tickets: [...this.tickets.values()].filter((t) => t.companyId === companyId),
     };
@@ -481,6 +654,21 @@ export class Fleet {
     return ticket;
   }
 
+  // A company writes to a driver who holds its car. The driver answers in the same place.
+  messageDriver(companyId, driverId, { message }) {
+    const contract = this.activeContract(driverId);
+    if (contract?.companyId !== companyId) throw new AppError(403, 'not_yours', 'Not one of your drivers');
+    const said = { from: 'company', text: text(message, 'Message', 1000), at: this.now() };
+    const open = [...this.tickets.values()].find((t) => t.direct && t.companyId === companyId && t.userId === driverId && t.status === 'OPEN');
+    if (open) {
+      open.messages.push(said);
+      return open;
+    }
+    const ticket = { id: randomUUID(), role: 'driver', userId: driverId, companyId, direct: true, subject: `Messages with ${this.company(companyId).name}`, status: 'OPEN', at: this.now(), messages: [said] };
+    this.tickets.set(ticket.id, ticket);
+    return ticket;
+  }
+
   myTickets(userId) {
     return [...this.tickets.values()].filter((t) => t.userId === userId);
   }
@@ -495,10 +683,10 @@ export class Fleet {
   }
 
   // ---- safety desk ----
-  // A company learns that its driver was in an SOS, not what the desk knows or did.
+  // A company learns that a driver was in an SOS in its car, not what the desk knows or did.
   incidentsFor(companyId) {
     return this.platform.incidents
-      .filter((i) => this.platform.drivers.get(i.driverId)?.partnerId === companyId)
+      .filter((i) => i.driverId && this.contractAt(companyId, i.driverId, i.at))
       .map(({ id, at, status, raisedBy, driverId }) => ({ id, at, status, raisedBy, driverName: this.platform.drivers.get(driverId).name }));
   }
 }

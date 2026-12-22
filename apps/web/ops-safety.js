@@ -39,6 +39,32 @@ export function openSos(token, id, may, changed = () => {}) {
     let map = null;
     let seen = '';
     const carText = el('strong');
+    // Someone to reach on a person's behalf: call them, text them, and record whether they answered.
+    function contactCard(c) {
+      const log = (kind, more) => note({ kind, contact: c.key, ...more });
+      const careful = ['passenger', 'driver'].includes(x.raisedBy) && c.side !== x.raisedBy;
+      const care = () => (careful ? p(`Take care: the ${x.raisedBy} raised this SOS. This person may pass on what you say.`, 'warn') : null);
+      const write = () => sheet.act('Text', () => {
+        const box = el('textarea', { rows: 6, maxLength: 480, value: c.text });
+        box.setAttribute('aria-label', 'Message');
+        sheet.push(`Text ${c.name}`, care(), p('This opens your own messages app. Junction does not send it for you.', 'muted'), box,
+          footbar(button('Go back', sheet.pop), button('Copy', async () => { await navigator.clipboard.writeText(box.value); toast('Message copied'); await log('message'); }),
+            sheet.act('Open messages', async () => { el('a', { href: `sms:${c.phone}?body=${encodeURIComponent(box.value)}` }).click(); await log('message'); }, 'primary')));
+      });
+      const answer = () => sheet.act('Record answer', () => {
+        const result = select('What happened', [['', 'Choose one'], ...x.answers]);
+        const box = el('textarea', { rows: 3, maxLength: 500 });
+        box.setAttribute('aria-label', 'What they said (optional)');
+        sheet.push(`Record answer: ${c.name}`, result, box, footbar(button('Go back', sheet.pop),
+          sheet.act('Save', async () => done(await post('/log', { kind: 'answer', contact: c.key, result: result.value, text: box.value }), 'Answer saved'), 'primary')));
+      });
+      return el('div', { className: 'contact' },
+        el('div', { className: 'also' }, el('span', { className: 'menutext' }, el('strong', { textContent: c.name }), el('span', { className: 'muted', textContent: `${c.label} of ${c.person} · ${c.phone}` })),
+          c.last ? badge(c.last.result, c.last.result === 'Answered' ? 'approved' : 'bad') : null),
+        c.last ? p([`${c.last.by}, ${when(c.last.at)}`, c.last.note].filter(Boolean).join(' · '), 'muted') : null, care(),
+        el('div', { className: 'actions' }, el('a', { className: 'button', href: `tel:${c.phone}`, onclick: () => log('call') }, icon('phone'), 'Call'), write(), answer()));
+    }
+    const noContact = () => ['passenger', 'driver'].filter((side) => x[side] && !x.contacts.some((c) => c.side === side)).map((side) => p(`The ${side} has no emergency contact on file.`, 'muted'));
     const mark = (d) => JSON.stringify([d.status, d.presses, d.history.length, d.location, d.trip?.stage]);
 
     // Kept in the history, so whoever takes over can see who was reached.
@@ -54,7 +80,6 @@ export function openSos(token, id, may, changed = () => {}) {
         facts(...lines),
         el('div', { className: 'actions' }, call(y.phone, kind, `Call ${kind}`),
           may('messages') && y.id ? sendMessageButton(token, { kind: kind === 'driver' ? 'driver' : 'rider', id: y.id, name: y.name }, '', () => note({ kind: 'message', person: kind })) : null,
-          kind === 'passenger' ? call(y.emergencyPhone, 'emergency', 'Call emergency contact') : null,
           kind === 'driver' ? call(y.operatorPhone, 'company', 'Call company') : null),
         raised || !['passenger', 'driver'].includes(x.raisedBy) ? null : p(`Take care: the ${x.raisedBy} raised this and may still be with the ${kind}. Do not mention the SOS.`, 'warn'));
     }
@@ -72,12 +97,12 @@ export function openSos(token, id, may, changed = () => {}) {
       x.presses > 1 ? p(`Pressed ${x.presses} times. Last at ${when(x.lastAt)}.`, 'warn') : null,
       facts(['Raised by', cap(x.raisedBy)], ['When', when(x.at)], x.moment?.stage ? ['Stage when pressed', x.moment.stage] : null, x.reason ? ['Reason', x.reason] : null,
         x.handler ? ['Handled by', x.handler] : null, x.outcome ? ['How it ended', x.outcome] : null),
-      x.passenger ? person('passenger', x.passenger, [x.passenger.emergencyPhone ? ['Emergency contact', `${x.passenger.emergencyName} · ${x.passenger.emergencyPhone}`] : null,
-        x.earlier.passenger ? ['Earlier SOS alerts', x.earlier.passenger] : null]) : null,
+      x.passenger ? person('passenger', x.passenger, [x.earlier.passenger ? ['Earlier SOS alerts', x.earlier.passenger] : null]) : null,
       x.driver ? person('driver', x.driver, [['Vehicle', [x.driver.plate, x.driver.vehicle || x.driver.vehicleClass].filter(Boolean).join(' · ') || 'None'], ['Works with', x.driver.operator], ['Licence number', x.driver.licenceNo || 'Not on file'],
         ['Trips and rating', `${x.driver.completed} completed · ${Number(x.driver.rating).toFixed(1)}`], x.earlier.driver ? ['Earlier SOS alerts', x.earlier.driver] : null]) : null,
       x.trip && !x.driver ? p('No driver had accepted when this was pressed.', 'muted') : null,
       ...(x.others.length ? [part('Also in the car', ...x.others.map((o) => el('div', { className: 'also' }, el('span', { className: 'menutext' }, el('strong', { textContent: o.name }), el('span', { className: 'muted', textContent: `${o.from} → ${o.to} · ${o.phone ?? 'no phone number'}` })), call(o.phone, 'other', 'Call'))))] : []),
+      part('Emergency contacts', ...x.contacts.map(contactCard), ...noContact()),
       x.parcel?.recipientPhone ? part('Package', facts(['Contents', x.parcel.description], ['Going to', `${x.parcel.recipientName} · ${x.parcel.recipientPhone}`]), call(x.parcel.recipientPhone, 'recipient', 'Call recipient')) : null,
       part('Where', map ? el('div', { className: 'stage' }, map.node) : null,
         x.location ? null : p('The phone did not share its location. The car’s position is used instead.', 'warn'),

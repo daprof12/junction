@@ -76,11 +76,23 @@ function contactFields(me) {
   };
 }
 
+// A driver's emergency contact, in a pop-up of its own.
+export async function driverContact(token, onSaved) {
+  const box = modal('Emergency contact');
+  const contact = contactFields(await api('/v1/me', { token }));
+  box.show('Emergency contact', p('Our safety team may call or text this person if there is an SOS on one of your trips. Tell them you have given us their number.', 'muted'), ...contact.nodes,
+    box.act('Save', async () => {
+      await api('/v1/me/profile', { method: 'POST', token, body: contact.values() });
+      box.close();
+      onSaved?.();
+    }, 'primary'));
+}
+
 // Asked once, before the first booking.
 export function finishProfile(token, me, done) {
   const name = el('input', { value: me.name, maxLength: 40, autocomplete: 'name' });
   const contact = contactFields(me);
-  return card(h2('Before your first ride'), p('Your driver sees your first name. Our safety team sees your emergency contact and may call them if you raise SOS.', 'muted'),
+  return card(h2('Before your first ride'), p('Your driver sees your first name. Our safety team sees your emergency contact and may call or text them if there is an SOS on your trip.', 'muted'),
     ...field('fname', 'Your name', name), ...contact.nodes,
     button('Continue', async () => {
       await api('/v1/me/profile', { method: 'POST', token, body: { name: name.value, ...contact.values() } });
@@ -141,6 +153,7 @@ export function driverProfile(token, driver) {
   }
   return menu('Your details',
     screenRow({ icon: 'Account', label: 'My name', hint: driver.name, build: nameScreen }),
+    menuRow({ icon: 'phone', label: 'Emergency contact', hint: 'Who we call if there is an SOS', onclick: () => driverContact(token).catch(fail) }),
     screenRow({ icon: 'car', label: 'My vehicle', hint: driver.companyVehicle ? 'Managed by your company' : driver.plate, build: vehicleScreen }));
 }
 

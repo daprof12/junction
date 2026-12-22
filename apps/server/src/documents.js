@@ -95,7 +95,8 @@ export class Documents {
     this.media = new Map(); // package photos and videos
     this.avatars = new Map(); // "role:id" -> profile photo, seen only by its owner
     this.recent = new Map(); // ownerId -> upload times
-    platform.blocker = (driver) => this.expiredFor('driver', driver.id);
+    const before = platform.blocker; // other checks stay in force
+    platform.blocker = (driver) => before?.(driver) ?? this.expiredFor('driver', driver.id);
   }
 
   addMedia(riderId, bytes) {

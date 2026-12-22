@@ -27,6 +27,7 @@ export class Platform {
     this.ledger = [];
     this.incidents = [];
     this.onComplete = [];
+    this.onIncident = []; // told about each new SOS
   }
 
   operatorName(partnerId) {
@@ -595,6 +596,7 @@ export class Platform {
       moment: { state: order?.state ?? null, car: car?.location ? { lat: car.location.lat, lng: car.location.lng, at: car.lastSeen } : null },
     };
     this.incidents.push(incident);
+    for (const then of this.onIncident) then(incident);
     return incident;
   }
 

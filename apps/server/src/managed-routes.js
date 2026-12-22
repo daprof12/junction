@@ -34,7 +34,7 @@ export async function managedRoutes({ req, path, body, managed, vendors, session
     if ((m = match('POST', /^\/v1\/admin\/fleet\/bills\/([\w-]+)\/pay$/))) return managed.payBill(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/companies\/([\w-]+)\/plans$/))) return managed.addPlan(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/applications\/([\w-]+)$/))) return managed.application(m[1], body);
-    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/payments$/))) return managed.driverPayment(m[1], body);
+    if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? managed.refuseDriverPayment(m[1], body) : managed.driverPayment(m[1], body);
     if ((m = match('POST', /^\/v1\/admin\/fleet\/contracts\/([\w-]+)\/end$/))) return managed.endContract(m[1]);
     throw new AppError(404, 'not_found', 'Not found');
   }
@@ -44,6 +44,8 @@ export async function managedRoutes({ req, path, body, managed, vendors, session
     const who = session(req, 'company');
     if (req.method === 'GET') return managed.ownerView(who.id);
     if (who.staffRole !== 'owner') throw new AppError(403, 'forbidden', 'Only the owner can ask for this service');
+    if (body.accept !== undefined) return managed.answer(who.id, body);
+    if (body.end === true) return managed.askToEnd(who.id, body);
     return managed.request(who.id, body);
   }
   if (req.method === 'POST' && path.startsWith('/v1/company/')) {
@@ -52,8 +54,15 @@ export async function managedRoutes({ req, path, body, managed, vendors, session
   }
 
   // ---- drivers ----
-  if (route === 'GET /v1/drivers/me/car') return managed.driverCar(session(req, 'driver').id);
-  if (route === 'POST /v1/drivers/me/car/report') return managed.report(session(req, 'driver').id, body);
+  // Our team hears about the cars it manages. For any other company car, its owner does.
+  if (route === 'GET /v1/drivers/me/car') {
+    const { id } = session(req, 'driver');
+    return managed.isManagedDriver(id) ? managed.driverCar(id) : managed.fleet.driverCar(id);
+  }
+  if (route === 'POST /v1/drivers/me/car/report') {
+    const { id } = session(req, 'driver');
+    return managed.isManagedDriver(id) ? managed.report(id, body) : managed.fleet.reportFault(id, body);
+  }
 
   // ---- insurers and workshops ----
   if (route === 'POST /v1/service/session') {

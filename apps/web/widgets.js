@@ -217,6 +217,10 @@ export function needChecks(selected = [], skip = []) {
 }
 
 // The help rows at the foot of an Account page.
+export function openSupport(token) {
+  modal('Contact support').show('Contact support', supportPanel(token));
+}
+
 export const helpMenu = (token, deleteScreen) => menu('Help and account',
   screenRow({ icon: 'inApp', label: 'Contact support', hint: 'Send a problem to our team', build: () => supportPanel(token) }),
   screenRow({ icon: 'chat', label: 'Ask the assistant', hint: 'Quick answers about using Junction', build: () => assistantPanel(token) }),

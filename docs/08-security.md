@@ -30,6 +30,8 @@ Baseline: OWASP ASVS L2, OWASP MASVS for mobile, NDPA 2023 with GAID 2025.
 
 ## 3. Privacy
 
+- Before answering, a driver sees the passenger’s first name and driver-given rating only. Surname, phone and emergency contacts are never in the request.
+- A company sees its drivers' trips, reports and SOS alerts only for the time they held its car. It gets the area of each pickup and drop-off, never the address, and never the passenger's name or phone.
 - Partners receive only what fulfilment needs: first name, pickup, drop-off, masked phone.
 - Location precision drops after 90 days; trip records kept per legal retention (set with counsel); documents deleted when no longer required.
 - Consent and notice in plain language; rights to access, correct, delete.

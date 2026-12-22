@@ -240,7 +240,7 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 .carline .plate { font-size: 16px; white-space: nowrap; }
 
 /* Call and message */
-.actions { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 14px 0 12px; }
+.callrow { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 8px; margin: 14px 0 12px; }
 .action { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 60px; width: 100%; margin: 0; padding: 8px 4px; border-radius: var(--r-m); font: 650 12.5px var(--font); }
 .callscreen { position: fixed; inset: 0; z-index: 60; display: grid; place-items: end center; background: var(--scrim); }
 .callbox { display: flex; flex-direction: column; gap: 4px; width: min(440px, 100%); padding: 28px 20px calc(28px + env(safe-area-inset-bottom)); border-radius: var(--r-l) var(--r-l) 0 0; background: var(--surface); color: var(--text); text-align: center; font-size: 19px; }
@@ -259,6 +259,7 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 /* ---------- Driver ---------- */
 .offer { margin: 4px 0 12px; padding: 20px; border: 0; border-radius: var(--r-l); background: var(--surface); box-shadow: var(--lift), inset 0 0 0 1px var(--line); }
 .offer .money { font-size: 44px; }
+.offer .asker { margin: 2px 0 6px; font-size: 16px; }
 .hero { margin-top: 12px; padding: 20px; border-radius: var(--r-l); background: var(--panel); color: var(--on-panel); }
 .hero .money { margin-bottom: 8px; font-size: 40px; color: var(--accent); }
 .hero .muted, .hero .row > span:first-child { color: var(--panel-muted); }
@@ -268,6 +269,11 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 .stars button.on { --btn-fg: var(--star); }
 .timeline { margin: 0; padding-left: 18px; }
 .timeline li { padding: 3px 0; }
+.seatrow { display: flex; align-items: center; gap: 8px; margin: 6px 0; color: var(--text); font-size: 13.5px; font-weight: 600; }
+.seats { display: inline-flex; gap: 4px; }
+.seats i { width: 12px; height: 14px; border: 2px solid var(--muted); border-radius: 4px 4px 2px 2px; }
+.seats .taken { background: var(--muted); }
+.seats .mine { border-color: var(--text); background: var(--accent); }
 .passenger { border-top: 1px solid var(--line); padding: 10px 0; }
 .stops { padding-left: 20px; }
 .parcelmedia img, .parcelmedia video { display: block; max-width: 100%; max-height: 180px; margin: 10px 0; border-radius: var(--r-m); }
@@ -332,12 +338,17 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 .rider #view > .card:first-child { padding-top: 0; }
 .rider #view > .steps + .card { padding-top: 16px; }
 .rider #page, .rider main > .card { margin-top: 48px; }
+/* Messages and notifications float over the map, with the map's own buttons below them. */
+.rider main > .tools { position: absolute; top: 12px; right: 12px; z-index: 6; display: flex; }
+.rider .tools button.round { width: 40px; min-height: 40px; --btn-bg: var(--surface); box-shadow: var(--lift); }
+.rider .mapctl { top: 64px; }
 
 /* The driver's page puts a request that needs an answer first. */
 .driver-app #home { display: flex; flex-direction: column; }
 .driver-app #home > * { flex-shrink: 0; }
 .driver-app #home.focus > h1 { order: -2; }
 .driver-app #home.focus > #view { order: -1; }
+.driver-app #home.riding > h1 { display: none; }
 
 /* ---------- Start page ---------- */
 .brand { display: flex; align-items: center; gap: 10px; margin: 8px 0 40px; font: 700 19px var(--display); letter-spacing: -.02em; }
@@ -357,6 +368,8 @@ main.wide .card { border: 1px solid var(--line); border-radius: 16px; padding: 2
 /* ---------- Back office: the start page's parts, laid out wide ---------- */
 .appbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 4px 0 24px; }
 .appbar .brand { margin: 0; color: var(--text); text-decoration: none; }
+.appbar .tools { display: flex; flex: none; flex-wrap: nowrap; width: auto; margin-bottom: 0; }
+@media (max-width: 499px) { .appbar:has(.tools) > .badge { display: none; } }
 main.wide h1 { font-size: 34px; letter-spacing: -.03em; }
 main h2.group { margin: 20px 0 10px; font-size: 14px; color: var(--muted); letter-spacing: 0; }
 .who { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 16px; }
@@ -433,7 +446,6 @@ main { position: relative; }
 .wallet input, .wallet select { width: 100%; }
 .quick { display: grid; grid-template-columns: repeat(auto-fit, minmax(90px, 1fr)); gap: 8px; }
 .quick button { margin: 0; min-height: 40px; }
-.actions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .wallet button.entry { display: block; margin: 0; padding: 12px 0; border-top: 1px solid var(--line); border-radius: 0; text-align: left; font-weight: 500; }
 .wallet button.entry .row { margin: 0; }
 .wallet button.entry .muted { display: block; font-size: 14px; }
@@ -660,6 +672,8 @@ body.desk dialog.modal .livemap { height: 280px; }
 .person > header { display: flex; align-items: center; gap: 12px; margin-bottom: 6px; }
 .person .avatar { flex: none; overflow: hidden; }
 .person .menutext, .also .menutext { flex: 1; min-width: 0; }
+.contact { padding: 6px 0 10px; }
+.contact + .contact { border-top: 1px solid var(--line); }
 .also { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
 body.desk dialog.modal .also > a.button { width: auto; min-height: 40px; margin: 0; padding: 8px 14px; font-size: 14.5px; }
 .report { margin: 10px 0; padding: 14px; border-radius: var(--r-tile); background: var(--fill); font: 13.5px/1.55 var(--font); white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -763,6 +777,57 @@ main.wide .profile .card input { max-width: none; }
   .livegrid { grid-template-columns: minmax(0, 1.7fr) minmax(300px, 1fr); align-items: start; }
 }
 
+/* ---------- Owner dashboard: a side menu on a wide screen, a bar at the bottom of a phone ---------- */
+.ownerside, body:not(.owner) #nav { display: none; }
+.owner #signtitle { display: none; }
+body.owner main.wide { max-width: 1240px; padding-bottom: 104px; }
+.owner #view > .chips { margin-bottom: 16px; }
+.owner .bottomnav button { position: relative; }
+.owner .bottomnav .navcount { position: absolute; top: 2px; left: calc(50% + 8px); min-width: 18px; padding: 0 4px; background: var(--emergency); color: var(--on-emergency); }
+.listtools { display: grid; gap: 8px; margin: 0 0 16px; }
+main.wide .listtools input { max-width: none; margin: 0; min-height: 44px; }
+.cargrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 16px; }
+main.wide .cargrid > .card, main.wide .board > .tapcard { position: relative; margin: 0; padding: 12px; }
+.tapcard .itemhead { margin-top: 12px; }
+.tapcard p { margin: 4px 0 0; }
+.tapcard:hover { border-color: var(--faint); }
+.tapcard .carstage :is(img, .car3d) { max-height: 130px; }
+.tapcard button.rowlink { justify-content: flex-start; width: auto; min-height: 0; margin: 0; padding: 0; --btn-bg: transparent; --btn-hover: transparent; font: 700 17px/1.3 var(--display); text-align: left; }
+.tapcard button.rowlink::after { content: ""; position: absolute; inset: 0; }
+.tapcard button.rowlink:focus-visible { outline: 0; }
+.tapcard button.rowlink:focus-visible::after { outline: 2.5px solid var(--focus); outline-offset: -2px; border-radius: 16px; }
+.homegrid { display: grid; gap: 0 28px; }
+.homegrid > * { min-width: 0; }
+.homegrid .hero { margin-top: 0; }
+.homegrid .heroactions { margin: 10px 0 28px; }
+.homegrid .heroactions button { margin: 0; }
+.homegrid .group-box > button.link { width: auto; min-height: 44px; --btn-bg: transparent; }
+.homegrid .tiles { grid-template-columns: 1fr 1fr; margin-bottom: 8px; }
+.homegrid .tiles .tile { min-height: 78px; }
+.nextstep { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin: 14px 0; }
+.nextstep .menutext { flex: 1 1 180px; }
+.nextstep button { width: auto; min-height: 44px; margin: 0; }
+.owner dialog.modal .flow > h2 { margin: 28px 0 4px; }
+.owner .earnings > .hero, .owner #view > .hero { margin-bottom: 16px; }
+.said { margin: 12px 0; padding: 12px 14px; border-radius: var(--r-tile); background: var(--fill); }
+.actions > a.button { width: auto; margin: 0; }
+.owner .actions > .compact { min-height: 44px; font-size: 15px; }
+.owner .lengths { margin-top: 14px; }
+@media (min-width: 700px) {
+  .listtools:has(input) { grid-template-columns: minmax(200px, 320px) 1fr; align-items: center; }
+}
+@media (min-width: 1000px) {
+  .phoneonly, body.owner #nav { display: none; }
+  body.owner { padding-left: 244px; }
+  body.owner main.wide { padding: 20px 28px 64px; }
+  body.owner .back { display: none; }
+  body.owner .back ~ .appbar { padding-left: 0; }
+  body.owner .appbar .brand { display: none; }
+  body.owner .appbar { margin: 0 0 8px; }
+  body.owner .ownerside { position: fixed; inset: 0 auto 0 0; z-index: 21; display: flex; width: 244px; padding: 20px 12px; border-right: 1px solid var(--line); background: var(--surface); }
+  .homegrid { grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); }
+}
+
 /* ---------- Charts ---------- */
 .chart { position: relative; margin-top: 4px; border-radius: var(--r-s); touch-action: pan-y; }
 .plot { display: block; width: 100%; height: auto; }
@@ -795,11 +860,13 @@ main.wide .profile .card input { max-width: none; }
 .earnings .stats, .wallet .stats { margin: 16px 0 4px; }
 .hero .itemhead { margin-bottom: 14px; }
 .wallet .hero .itemhead { margin-bottom: 0; }
-.hero .itemhead .muted { text-align: right; }
 .hero p + p { margin-top: 6px; }
+.whereabouts { margin-bottom: 14px; }
+.whereabouts .muted { display: block; margin: 2px 0 0 18px; }
 .status { display: flex; flex: none; align-items: center; gap: 8px; }
 .status::before { content: ""; flex: none; width: 10px; height: 10px; border-radius: 50%; background: var(--panel-muted); }
 .status.on::before { background: var(--accent); }
+#soundhint { margin: 12px 0; }
 .heroactions { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 4px; }
 button.cover { flex: none; width: 40px; min-height: 40px; margin: -8px -8px 0 0; padding: 0; --btn-bg: transparent; --btn-fg: var(--panel-muted); --btn-hover: transparent; }
 .cover .icon { width: 22px; height: 22px; }

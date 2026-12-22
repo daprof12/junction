@@ -50,6 +50,12 @@ export function shareTrip(token, orderId) {
     }), out);
 }
 
+// The seats in a shared car: yours, taken and still free, with the count in words.
+export function seatRow({ total, free, mine = 0, text = `${free} of ${total} seats free` }) {
+  const kinds = Array.from({ length: total }, (_, i) => (i < mine ? 'mine' : i < total - free ? 'taken' : ''));
+  return el('span', { className: 'seatrow' }, el('span', { className: 'seats', ariaHidden: 'true' }, ...kinds.map((k) => el('i', { className: k }))), el('span', { textContent: text }));
+}
+
 export function riderSharedPanel(token, orderId) {
   const people = el('div');
   const chat = chatPanel(token, orderId);
@@ -67,6 +73,7 @@ export function riderSharedPanel(token, orderId) {
       if (next === key) return;
       key = next;
       people.replaceChildren(h2(`In this car: you and ${pool.others.length} other${pool.others.length === 1 ? '' : 's'}`),
+        pool.seatsFree == null ? '' : seatRow({ total: pool.seatsTotal, free: pool.seatsFree, mine: pool.seats, text: `${pool.seats === 1 ? 'Your seat' : 'Your 2 seats'} · ${pool.seatsFree ? `${pool.seatsFree} of ${pool.seatsTotal} still free` : 'the car is full'}` }),
         p('Only passengers booked through Junction belong in this car.', 'muted'),
         ...pool.others.map((x) => el('div', { className: 'passenger' },
           el('span', {}, el('strong', { textContent: person(x) }), el('br'), el('span', { className: 'muted', textContent: x.inCar ? 'In the car' : 'To be picked up ' }), badge(x)),
@@ -74,7 +81,6 @@ export function riderSharedPanel(token, orderId) {
             await api(`/v1/orders/${orderId}/block`, { method: 'POST', token, body: { other: x.orderId } });
             $('error').textContent = `You will not be matched with ${x.name} again.`;
           }))),
-        row('Free seats', String(pool.seatsFree ?? 0)),
         pool.stopsBeforeYou ? row('Stops before yours', String(pool.stopsBeforeYou)) : null ?? '');
     },
   };
@@ -93,7 +99,7 @@ export function driverSharedCards(shared, act, mapsLink, sos, callNode) {
   request?.classList.add('offer');
   const order = [...new Set(shared.stops.map((s) => s.orderId))];
   const riders = [...shared.riders].sort((a, b) => order.indexOf(a.orderId) - order.indexOf(b.orderId));
-  const stops = shared.stops.length ? card(h2('Your stops'), el('ol', { className: 'stops' }, ...shared.stops.map((s) =>
+  const stops = shared.stops.length ? card(h2('Your stops'), seatRow({ total: shared.seatsTotal, free: shared.seatsFree }), el('ol', { className: 'stops' }, ...shared.stops.map((s) =>
     el('li', { textContent: `${s.type === 'pickup' ? 'Pick up' : 'Drop'} ${s.name} at ${s.label}` }))),
     mapsLink(shared.stops[0], 'Navigate to next stop')) : null;
   return [request, stops, ...riders.map((x) => {

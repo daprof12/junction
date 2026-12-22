@@ -31,7 +31,7 @@ async function withServer(run) {
     const phone = `0803000${String(++n).padStart(4, '0')}`;
     const { demoCode } = (await call('POST', '/v1/auth/start', { role: 'driver', phone })).data;
     const { token } = (await call('POST', '/v1/auth/verify', { role: 'driver', phone, code: demoCode })).data;
-    const res = await call('POST', '/v1/auth/register-driver', { name: 'Musa', licenceNo: 'L1', ninLast4: '1234', ...body }, token);
+    const res = await call('POST', '/v1/auth/register-driver', { name: 'Musa', licenceNo: 'L1', ninLast4: '1234', emergencyName: 'Ada Bello', emergencyPhone: '08035550102', ...body }, token);
     return { ...res, token, signupToken: token, driverToken: res.data.token };
   };
   const approve = (driverId, types) => {
@@ -158,4 +158,34 @@ test('sign-up: a driver’s own car video is a document that must really be a vi
   assert.throws(() => documents.upload('driver', d.id, { type: 'vehicle_video' }, JPG), (e) => e.code === 'bad_file');
   documents.removeVehicleDocs(d.id);
   assert.equal(documents.status('driver', d.id).find((x) => x.type === 'vehicle_video').status, 'MISSING');
+}));
+
+test('a driver sees the passenger’s first name and rating before answering, and nothing more', () => withServer(async ({ platform, call, signUp, approve }) => {
+  const made = await signUp({ onboarding: 'own', plate: 'MU-1', make: 'Toyota', model: 'Corolla', color: 'Silver' });
+  const d = driverOf(platform);
+  approve(d.id, ['licence', 'nin_slip', 'selfie', 'vehicle_papers', 'insurance']);
+  d.verified = true;
+  const { demoCode } = (await call('POST', '/v1/auth/start', { role: 'rider', phone: '08030007777' })).data;
+  const rider = (await call('POST', '/v1/auth/verify', { role: 'rider', phone: '08030007777', code: demoCode })).data.token;
+  await call('POST', '/v1/me/profile', { name: 'Bola Eze', emergencyName: 'Ada', emergencyPhone: '08030007778' }, rider);
+  const at = { lat: 9.0765, lng: 7.4694, label: 'Wuse 2' };
+  platform.setPresence(d.id, { online: true, location: at });
+  const riderId = rider.split('.')[1];
+  const book = (key) => {
+    const q = platform.quote(riderId, { pickup: at, dropoff: { lat: 9.0563, lng: 7.4985, label: 'CBD' } });
+    return platform.createOrder(riderId, { quoteId: q.id, optionId: q.options.find((o) => o.available).optionId, payment: 'cash' }, key);
+  };
+  const state = async () => (await call('GET', '/v1/drivers/me/state', null, made.driverToken)).data;
+  const one = book('one');
+  const { offer } = await state();
+  assert.deepEqual(offer.passenger, { name: 'Bola', rating: null }, 'no made-up rating for a new passenger');
+  for (const secret of ['Eze', '3030007777', '3030007778']) assert.ok(!JSON.stringify(offer).includes(secret), secret);
+  platform.respond(d.id, one.id, true);
+  assert.equal((await state()).trip.passenger.name, 'Bola');
+  platform.arrived(d.id, one.id);
+  platform.start(d.id, one.id, one.pin);
+  platform.complete(d.id, one.id);
+  assert.equal((await call('POST', `/v1/me/trips/${one.id}/rate`, { stars: 2 }, made.driverToken)).status, 200);
+  book('two');
+  assert.equal((await state()).offer.passenger.rating, 4.3);
 }));

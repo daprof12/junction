@@ -193,7 +193,7 @@ Everyone can view. Removing someone ends their access at once, and changes are l
 | Someone added off the app | The rider is told only listed passengers belong, and has a one-tap alert |
 | Fake driver or car | Reviewed driver, plate shown before boarding, a PIN per passenger |
 | Nobody knows where you are | A follow link shows car, plate, driver's first name and position until the trip ends |
-| Rushing and theft at bus stops | The seat is held and the pickup point named |
+| Rushing and theft at bus stops | The seat is held and the pickup point named; free seats are shown before booking, while the driver answers and during the ride |
 | Fare | 55% of the solo fare per seat, two seats never above 90%; fixed even if nobody else joins |
 | Isolation | Car chat with quick phrases |
 | A passenger you do not want again | "Don't match me again", and a co-passenger trip report |
@@ -223,7 +223,7 @@ Everyone can view. Removing someone ends their access at once, and changes are l
 
 ## 20. Junction-managed fleets (implemented)
 
-A company asks for one of two services from its account; operations accepts it and sets the terms.
+A company asks for one of two services from its account. Operations answers with its terms, and nothing starts until the owner accepts them. Either side can stop before that: operations can decline, the owner can cancel or turn the terms down. Terms cannot be sent without a fee, though the fee can be zero.
 
 | Service | What we do | What the company keeps doing | Money |
 |---|---|---|---|
@@ -236,8 +236,8 @@ Under full management the owner cannot change plans, applications, managed cars 
 
 | Party | Screen | Responsibilities |
 |---|---|---|
-| Car owner | /company, "Managed by Junction" | Ask for the service, hand over cars and papers, read the statement |
-| Fleet team | /admin, Fleet | Accept agreements, hand over, assign partners, recruit, record driver payments, request cover, file claims, send cars to the workshop, approve prices, confirm work, pay bills and owners |
+| Car owner | /company, Junction service | Ask for the service, accept or turn down the terms, hand over cars and papers, read the statement and each cost, ask to end the agreement |
+| Fleet team | /admin, Managed fleet | Send terms, hand over, assign partners, recruit, record driver payments, request cover, file claims, send cars to the workshop, approve prices, confirm work, pay bills and owners |
 | Insurer | /service | Issue or decline cover, assess claims, approve or reject, mark settled |
 | Workshop | /service | Quote or decline, start, finish with odometer reading |
 | Driver | /driver, "My car" | Send odometer readings, report faults and accidents |
@@ -278,7 +278,7 @@ Operations also records what an owner pays us (placement fees, or costs above co
 These are records. No money is moved.
 
 ### Not built
-Photos at handover, scheduled statements and invoices as files, VAT and withholding tax, pro-rata premium refunds, telematics for odometer and location, more than one user per insurer or workshop, a car owner asking to end the agreement on screen.
+Photos at handover, scheduled statements and invoices as files, VAT and withholding tax, pro-rata premium refunds, telematics for odometer and location, more than one user per insurer or workshop.
 
 ### Needs a lawyer and a broker before real use
 - A written management agreement for each owner: liability for accidents, damage, theft and fines, and how to end it.
@@ -305,7 +305,19 @@ Limit: proof of ownership is checked once per owner, not once per car.
 
 Cars can be listed while the owner waits for verification (up to 20, or 5 for a private owner). Drivers see nothing until the owner is verified. A refused owner can fix documents and send the registration again.
 
-**Dashboard:** Home (next steps and totals), Cars, Drivers (applications, contracts, offers, bonuses), Earnings, Wallet, Junction service, Support and Settings. Adding and editing cars, photos, offers, applications, payments, ending contracts and bonuses each open a step-by-step pop-up.
+**Dashboard.** A side menu on a wide screen; on a phone, a bar with Home, Cars, Drivers, Money and More.
+
+| Page | What it answers |
+|---|---|
+| Home | How much came in over 30 days and what is left, what needs the owner now, where the cars are, and the next set-up step. Each item opens the action itself, and the bell shows the same list |
+| Cars | Each car's status, driver, 30-day income and warnings. Papers and service dates, faults to answer, off the road, photos, earlier drivers |
+| Drivers | Who has a car, who is behind, who says they paid. Call, message, record or refuse a payment, notes, handover and return condition, end the contract. Also applications, offers and bonuses |
+| Trips | Every trip made in the owner's cars, by area only, with search and a CSV |
+| Earnings | Four periods. Overview, by car, by driver, and a statement with CSV: received, due, fees, costs, salaries, bonuses, what is left |
+| Junction service | Request, terms to accept, statement, each cost, repairs and claims, ask to end |
+| Help and safety | SOS alerts, questions and messages from drivers, trip reports |
+
+The code is split by subject: `company.js` (frame, Home, Trips, service, support, settings), `company-core.js` (what they share), `company-cars.js`, `company-drivers.js`, `company-offers.js` and `company-money.js`.
 
 ## How each way of joining is handled (implemented)
 
@@ -323,7 +335,7 @@ For fleets we manage, our team does the company's part under **Managed fleet**. 
 
 **Terms.** The standard terms are at `/terms` and their text is in `apps/server/src/work-terms.js`. Change its version whenever the text changes: a driver must accept the version in force, and each agreement keeps the version and date accepted. The terms leave running costs, notice, and what money comes back to each company's offer, so the offer form asks for them. The text is a draft that a lawyer has to approve before launch.
 
-**Limits.** Overdue rent does not stop a driver from going online. Only the company can end an agreement.
+**Limits.** Overdue rent does not stop a driver from going online. A driver can ask to stop, but only the company, or our team for a managed car, ends the contract.
 
 ## Connecting a company's own fleet software
 
@@ -351,3 +363,56 @@ For fleet management software a company already uses. The owner creates the keys
 - **Users** covers passengers, drivers and companies. A record shows trips, contracts, documents, wallet, support and actions, each only if the viewer's role covers it. Opening one is written to the audit log.
 - **Team** holds people and roles. Besides the five built-in roles you can add your own from 11 permissions. Nobody can grant, or manage someone holding, a permission they do not have themselves.
 - **Trips** keeps every booking with its map, fare, driver and timeline, filtered by state, area, date, status and type. Users filter by state, area and join date; the audit log by date. The state is worked out from the nearest state capital, or read from a company's address.
+
+## How the user types depend on each other (reviewed 22 December 2026)
+
+```mermaid
+flowchart LR
+  O[Car owner or company] -- offers, approvals, answers --> D[Driver]
+  D -- applications, payment claims, faults, notice --> O
+  D -- trips --> P[Passenger]
+  P -- bookings, ratings, reports, SOS --> D
+  O -- documents, service requests --> A[Operations desk]
+  A -- verification, terms, statements --> O
+  A -- verification, support, SOS --> D
+  A -- cover and repair requests --> V[Insurer and workshop]
+  V -- policies, prices, bills --> A
+  T[Partner apps] -- orders --> D
+```
+
+| Process | Starts with | Answered by | The other side is told |
+|---|---|---|---|
+| Join | Owner or driver sends documents | Desk | Yes, with the reason if refused |
+| Get a car | Driver applies, or the desk proposes a car | Owner (desk for managed cars) | Yes. The driver's other applications close once one is approved |
+| Pay | Driver says "I have paid", or the owner records it | Owner or finance staff | Yes. A claim counts for nothing until confirmed |
+| Fault or accident | Driver reports it | Owner (desk for managed cars) | Yes, with the answer |
+| Off the road | Owner, with a reason | – | The driver goes offline and sees why |
+| Stop driving | Driver asks | Owner ends the contract | Yes |
+| Junction service | Owner asks | Desk sends terms, owner accepts | Yes, at each step |
+| SOS | Passenger or driver | Desk. The owner sees that it happened | Yes |
+
+### Gaps found in this review and closed
+
+| Gap | Now |
+|---|---|
+| Our team could start managing cars on terms the owner never saw | The owner accepts the exact terms sent; an empty fee is refused |
+| Companies and the fleet API received the passenger's typed pickup and drop-off address | The nearest area only |
+| A company could see trips, reports and SOS alerts from outside the time a driver held its car | Only the contract period |
+| The 5% share was charged twice when a company recorded money it had already been charged for as a share of fares | Charged once. Amounts charged before the fix are not corrected |
+| One check on whether a driver may go online replaced another | All checks apply |
+| A driver could not say they had paid, ask to stop, withdraw an application or report a fault on an owner-run car | All four, with an answer from the owner |
+| Owners had no papers, service dates or off-road switch for cars they run themselves | Added, with a reminder 30 days ahead |
+| Owner and driver had no way to talk | Call and message from either page |
+| No record of the car's condition when it changed hands | Odometer and condition at handover and return, seen by both |
+| Managed costs were one total | Each premium and repair is listed |
+| A car paid off by its driver stayed with the company | It leaves the fleet |
+
+### Still open
+
+- An application has no deadline: an owner who never answers leaves the driver waiting until the driver withdraws or the desk closes it.
+- Handover has words and an odometer reading but no photos and no signature from the driver.
+- A deposit counts as money received. Returning one at the end of a contract is not recorded.
+- When an owner and driver disagree about a payment there is no way to pass it to the desk from the payment itself; they use Support.
+- An owner cannot see cars on a live map, only the area of a driver who is online.
+- Rent is recorded, not collected. Taking it from the driver's wallet needs the driver's consent and a licensed payment provider.
+- Statements are not sent on a schedule.

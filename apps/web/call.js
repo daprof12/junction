@@ -11,7 +11,7 @@ export function callKit(token, orderId, who) {
   const post = (suffix, body) => api(path + suffix, { method: 'POST', token, body });
   const phone = el('a', { className: 'action', hidden: true }, icon('phone'), 'Phone call');
   const inApp = el('button', { type: 'button', className: 'action primary' }, icon('inApp'), 'Call in app');
-  const node = el('div', { className: 'actions' }, inApp, phone);
+  const node = el('div', { className: 'callrow' }, inApp, phone);
 
   let data = null;
   let call = null; // { id, peer, stream, since }
@@ -42,7 +42,7 @@ export function callKit(token, orderId, who) {
     const audio = screen?.querySelector('audio') ?? el('audio', { autoplay: true });
     screen?.remove();
     screen = el('div', { className: 'callscreen', role: 'dialog', ariaLabel: title },
-      el('div', { className: 'callbox' }, el('strong', { textContent: title }), el('span', { className: 'muted', id: 'calltime' }), el('div', { className: 'actions' }, ...actions), audio));
+      el('div', { className: 'callbox' }, el('strong', { textContent: title }), el('span', { className: 'muted', id: 'calltime' }), el('div', { className: 'callrow' }, ...actions), audio));
     document.body.append(screen);
   }
 

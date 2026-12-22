@@ -9,10 +9,10 @@ import { cameBack } from '/wallet.js';
 import { addressField } from '/address.js';
 import { registrationComplete } from '/complete.js';
 import { deleteAccount, documentsCard, finishProfile, riderProfile } from '/profile.js';
-import { chatPanel, riderSharedPanel, shareTrip } from '/shared.js';
+import { chatPanel, riderSharedPanel, seatRow, shareTrip } from '/shared.js';
 import { createMap, distanceText, minutes, roadKm } from '/map.js';
-import { checkbox, field, mediaView, needsText, parcelMedia, raiseSos, helpMenu, removable } from '/widgets.js';
-import { inboxCard, pushOff } from '/messaging.js';
+import { checkbox, field, mediaView, needsText, parcelMedia, raiseSos, helpMenu, openSupport, removable } from '/widgets.js';
+import { documentNotices, headerTools, pushOff, supportNotices } from '/messaging.js';
 
 let token = localStorage.getItem('rider'); // stays signed in until sign-out or 30 days
 let orderId = sessionStorage.getItem('order');
@@ -32,6 +32,8 @@ const prefs = { verifiedOnly: false };
 let sharedQuote = null;
 let panel = null; // co-passengers, chat and trip link for the current order
 let saved = { home: '', work: '' };
+let tools = null; // messages and notifications at the top
+let side = { docs: [], tickets: [], trips: [] }; // what the bell tells them about
 const filter = { cls: 'all', operator: 'all', needs: new Set() };
 const blankParcel = () => ({ description: '', recipientName: '', recipientPhone: '', payer: 'sender', weightKg: 5, noProhibitedItems: false, file: null, preview: '', mediaId: null });
 const parcel = blankParcel();
@@ -51,12 +53,15 @@ const spot = (p) => `${p.label}@${p.lat},${p.lng}`;
 
 async function signOut() {
   await pushOff(token);
+  tools?.stop();
   localStorage.removeItem('rider');
   sessionStorage.removeItem('order');
   location.reload();
 }
 
 function askSignIn() {
+  tools?.stop();
+  tools = null;
   $('home').hidden = true;
   $('page').hidden = false;
   $('nav').replaceChildren();
@@ -66,7 +71,32 @@ function askSignIn() {
   }));
 }
 
+const tabTo = (name) => [...$('nav').querySelectorAll('button')].find((b) => b.textContent === name).click();
+
+// These change rarely, so they are not asked for every second. One failing leaves the others.
+async function loadSide() {
+  if (!token || !tools) return;
+  const get = (path, old) => api(path, { token }).catch(() => old);
+  const [docs, tickets, trips] = await Promise.all([get('/v1/documents', side.docs), get('/v1/tickets', side.tickets), get('/v1/me/trips', side.trips)]);
+  side = { docs, tickets, trips };
+}
+
+function notices() {
+  const DAY = 86_400_000;
+  const trips = () => tabTo('Trips');
+  const recent = side.trips.filter((t) => Date.now() - t.at < 14 * DAY);
+  // The trip on screen has its own rating card.
+  const unrated = recent.find((t) => t.state === 'COMPLETED' && !t.myStars && t.id !== orderId && Date.now() - t.at < DAY);
+  return [
+    ...supportNotices(side.tickets, () => openSupport(() => token)),
+    ...recent.filter((t) => t.disputeStatus && t.disputeStatus !== 'OPEN').map((t) => ({ key: `report:${t.id}`, icon: 'flag', title: 'We answered your trip report', hint: `Trip to ${t.to}`, open: trips })),
+    ...documentNotices(side.docs, () => tabTo('Account'), false), // the ID check is optional
+    ...(unrated ? [{ key: `rate:${unrated.id}`, icon: 'car', title: 'Rate your trip', hint: `To ${unrated.to}${unrated.driverName ? ` with ${unrated.driverName}` : ''}`, open: trips }] : []),
+  ];
+}
+
 function openTab(name) {
+  loadSide(); // a trip may just have been rated or a document sent
   $('home').hidden = name !== 'Home';
   $('page').hidden = name === 'Home';
   if (name === 'Trips') tripsPage($('page'), token);
@@ -76,10 +106,9 @@ function openTab(name) {
       icon: 'Account', label: 'Personal details', hint: 'Name, email, home and work',
       build: () => riderProfile(token, places, (body) => { saved = body; }), onClose: () => openTab('Account'),
     }));
-    const inbox = inboxCard(token);
     const idCheck = el('div', {}, documentsCard(token, true, 'ID check (optional)'),
       p('Once approved, people sharing a car with you see “ID checked”, and you can ask to share only with ID-checked passengers.', 'muted'));
-    accountPage($('page'), token, signOut, [inbox, profile, idCheck, helpMenu(() => token, () => deleteAccount(token, signOut))]);
+    accountPage($('page'), token, signOut, [profile, idCheck, helpMenu(() => token, () => deleteAccount(token, signOut))]);
   }
   // Home is the way to a new request once a trip has ended.
   if (name === 'Home' && order && FINISHED.includes(order.state)) { forget(); refreshMap(); }
@@ -128,7 +157,7 @@ function drawSummary() {
   const { pickup } = trip;
   const fit = cars.filter(matches).map((c) => roadKm(c, pickup)).sort((a, b) => a - b);
   const near = fit.filter((km) => km <= 4).length;
-  $('summary').textContent = order ? '' : fit.length
+  $('summary').textContent = order || (mode === 'share' && !fit.length) ? '' : fit.length
     ? `${fit.length} free now · ${near} within 4 km · nearest ${distanceText(fit[0])} (about ${minutes(fit[0])} min)`
     : 'No free vehicle matches these filters right now.';
   drawCarSheet();
@@ -399,12 +428,24 @@ function chooseShared() {
       select('pay', payment, (v) => (payment = v), PAY_WAYS),
       ...(options.length ? options.map((o) => el('button', { type: 'button', className: 'option', onclick: () => bookShared(o.vehicleClass).catch((e) => ($('error').textContent = e.message)) },
         el('span', {}, el('strong', { textContent: `${CLASS_NAMES[o.vehicleClass]} seat` }), el('br'),
-          el('span', { className: 'muted', textContent: o.carsGoingYourWay ? `${o.carsGoingYourWay} going your way now` : 'A new car will start your way' })),
+          el('span', { className: 'muted', textContent: o.carsGoingYourWay ? 'Join a car going your way' : 'A new car starts your way' }), seatRow({ total: o.seatsTotal, free: o.seatsFree })),
         el('span', {}, el('strong', { textContent: naira(o.fareKobo) }), el('br'), el('span', { className: 'muted', textContent: `alone ${naira(o.soloKobo)}` }))))
         : [p('No driver is taking shared rides near you right now.', 'warn')]),
-      p('Tap a price to book. The price stays the same even if nobody else joins. Others may be picked up on the way.', 'muted')),
+      p('Free seats can change until you book. Tap a price to book; it stays the same even if nobody else joins. Others may be picked up on the way.', 'muted')),
     backStep(button('Change trip', () => { sharedQuote = null; home(); })),
   ]);
+}
+
+// Seats fill up while someone is deciding, so the list keeps itself current.
+let seatsAt = 0;
+async function refreshSeats() {
+  if (!sharedQuote || orderId || $('home').hidden || Date.now() - seatsAt < 8000) return;
+  seatsAt = Date.now();
+  const was = sharedQuote;
+  const fresh = await api('/v1/shared/quote', { method: 'POST', token, body: sharedBody() });
+  if (sharedQuote !== was || orderId) return; // they moved on meanwhile
+  sharedQuote = fresh;
+  chooseShared();
 }
 
 async function bookShared(vehicleClass) {
@@ -541,6 +582,8 @@ function live(o) {
     const c = search.candidate;
     set('counts', `${search.nearby} ${search.nearby === 1 ? 'driver' : 'drivers'} within ${search.radiusKm} km · ${search.asked} asked`);
     set('viewing', c ? `${CLASS_NAMES[c.vehicleClass]} · ${c.operatorName}, ${distanceText(c.distanceKm)} away, is viewing your request` : 'Waiting for a driver to come free nearby');
+    const { pool } = o;
+    if (pool) set('seatsleft', pool.seatsFree == null ? '' : `${pool.seats === 1 ? 'Your seat is' : 'Your 2 seats are'} held while the driver answers · ${pool.seatsFree} of ${pool.seatsTotal} left for others`);
     if ($('answer')) $('answer').value = c?.secondsLeft ?? 0;
     set('log', activity.lines.slice(-4).join('\n'));
   } else if (o.state === 'ACCEPTED') {
@@ -577,6 +620,7 @@ function show(o) {
     o.state === 'SEARCHING' && card(
       el('div', { className: 'searching' }, el('span', { className: 'spinner' }), el('strong', { id: 'counts' })),
       el('p', { id: 'viewing' }),
+      o.shared ? el('p', { id: 'seatsleft', className: 'muted' }) : null,
       el('progress', { id: 'answer', max: 15, ariaLabel: 'Time left for the driver to answer' }),
       el('p', { id: 'log', className: 'muted log' })),
     d && card(
@@ -617,11 +661,15 @@ function show(o) {
 }
 
 async function poll() {
+  tools?.update(notices());
   try {
     // Every available vehicle from every operator, not one company only.
     cars = await api('/v1/cars', { token });
     if (orderId) show(await api(`/v1/orders/${orderId}`, { token }));
-    else refreshMap();
+    else {
+      refreshMap();
+      await refreshSeats();
+    }
   } catch (e) {
     if (e.status === 401) { localStorage.removeItem('rider'); forget(); return askSignIn(); }
     if (e.status === 404) { forget(); home(); } else $('error').textContent = e.message;
@@ -652,7 +700,11 @@ try {
     saved = await api('/v1/me', { token }).catch(() => saved);
     if (!orderId) home();
     $('nav').replaceChildren(bottomNav(['Home', 'Trips', 'Wallet', 'Account'], openTab));
-    if (cameBack) [...$('nav').querySelectorAll('button')].find((b) => b.textContent === 'Wallet').click();
+    tools = headerTools(token);
+    document.querySelector('main').append(tools.node);
+    loadSide();
+    setInterval(loadSide, 60_000);
+    if (cameBack) tabTo('Wallet');
     poll();
   }
 } catch (e) {

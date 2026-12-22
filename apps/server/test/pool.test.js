@@ -52,6 +52,20 @@ test('passengers share one car, each with a seat, price and PIN', () => {
   assert.equal(b.countsForBonus, false);
 });
 
+test('free seats are shown before booking, while a driver is asked, and on the ride', () => {
+  const w = world();
+  const look = (rider, seats = 1) => w.pool.quote(rider, { pickup: at.jabi, dropoff: at.airport, seats }).options.find((o) => o.vehicleClass === 'economy');
+  assert.deepEqual([look('r2').carsGoingYourWay, look('r2').seatsFree, look('r2').seatsTotal], [0, 4, 4], 'a new car is empty');
+  const a = w.book('r1', 'wuse2', 'airport');
+  assert.equal(w.pool.riderView(a).seatsFree, 3, 'the seat is held while the driver answers');
+  w.accept(a);
+  assert.deepEqual([look('r2').carsGoingYourWay, look('r2').seatsFree], [1, 3]);
+  w.accept(w.book('r2', 'jabi', 'airport', { seats: 2 }));
+  assert.equal(look('r3').seatsFree, 1);
+  assert.equal(look('r3', 2).available, false, 'two people do not fit in one seat');
+  assert.equal(w.pool.riderView(a).seatsFree, 1);
+});
+
 test('a car is not shared when seats run out, the route differs or the driver opted out', () => {
   const w = world();
   w.accept(w.book('r1', 'wuse2', 'airport', { seats: 2 }));

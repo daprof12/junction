@@ -83,7 +83,7 @@ export class Managed {
     const company = this.fleet.company(companyId);
     if (company.status !== 'VERIFIED') throw new AppError(403, 'not_verified', 'Your company is still waiting for verification');
     if (!SERVICES.includes(service)) throw new AppError(400, 'bad_service', 'Choose a service');
-    if (['REQUESTED', 'ACTIVE'].includes(this.agreementFor(companyId)?.status)) throw new AppError(409, 'duplicate', 'You already have a request or agreement');
+    if (['REQUESTED', 'OFFERED', 'ACTIVE'].includes(this.agreementFor(companyId)?.status)) throw new AppError(409, 'duplicate', 'You already have a request or agreement');
     const agreement = {
       id: randomUUID(), companyId, service, note: text(note, 'Note', 500, false), status: 'REQUESTED',
       feeBps: 0, placementFeeKobo: 0, costsBy: 'junction', requestedAt: this.now(), startedAt: null, endedAt: null, reason: '',
@@ -92,21 +92,46 @@ export class Managed {
     return agreement;
   }
 
-  decide(id, { approve, feeBps = 0, placementFeeKobo = 0, costsBy = 'junction', reason }) {
+  // We answer a request with our terms. Nothing starts until the owner accepts them.
+  decide(id, { approve, feeBps, placementFeeKobo, costsBy, reason }) {
     const a = find(this.agreements, id, 'Request');
-    if (a.status !== 'REQUESTED') throw new AppError(409, 'bad_state', 'This request was already decided');
+    if (!['REQUESTED', 'OFFERED'].includes(a.status)) throw new AppError(409, 'bad_state', 'This request was already decided');
     if (!approve) {
       Object.assign(a, { status: 'DECLINED', reason: text(reason, 'Reason') });
     } else {
-      if (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > RULES.maxFeeBps) throw new AppError(400, 'bad_fee', 'The management fee must be 0% to 40%');
+      // No fee is ever assumed: the owner is about to be asked to accept it.
+      if (a.service === 'full' && (!Number.isInteger(feeBps) || feeBps < 0 || feeBps > RULES.maxFeeBps)) throw new AppError(400, 'bad_fee', 'Give a management fee from 0% to 40%');
       if (!['junction', 'owner'].includes(costsBy)) throw new AppError(400, 'bad_costs', 'Say who bears insurance and repairs');
       Object.assign(a, {
-        status: 'ACTIVE', startedAt: this.now(), costsBy,
+        status: 'OFFERED', offeredAt: this.now(), costsBy,
         feeBps: a.service === 'full' ? feeBps : 0,
         placementFeeKobo: a.service === 'recruitment' ? amount(placementFeeKobo, 'Fee per driver placed', true) : 0,
       });
     }
-    this.#log('operations', approve ? 'approved' : 'declined', 'management request', a.companyId);
+    this.#log('operations', approve ? 'sent terms for' : 'declined', 'management request', a.companyId);
+    return a;
+  }
+
+  // The owner's answer. offeredAt says which terms they were looking at.
+  answer(companyId, { accept, offeredAt }) {
+    const a = this.agreementFor(companyId);
+    if (typeof accept !== 'boolean') throw new AppError(400, 'missing_field', 'Accept or turn down the terms');
+    if (!['REQUESTED', 'OFFERED'].includes(a?.status)) throw new AppError(409, 'bad_state', 'There are no terms waiting for you');
+    const name = this.fleet.company(companyId).name;
+    if (!accept) Object.assign(a, { status: 'WITHDRAWN', endedAt: this.now() });
+    else {
+      if (a.status !== 'OFFERED') throw new AppError(409, 'bad_state', 'Our team has not sent the terms yet');
+      if (offeredAt !== a.offeredAt) throw new AppError(409, 'terms_changed', 'The terms have changed. Read them again.');
+      Object.assign(a, { status: 'ACTIVE', startedAt: this.now(), acceptedAt: this.now() });
+    }
+    this.#log(name, accept ? 'accepted the terms of' : 'turned down', 'management request', companyId);
+    return a;
+  }
+
+  askToEnd(companyId, { reason }) {
+    const a = this.#active(companyId);
+    a.endAsked ??= { reason: text(reason, 'Reason'), at: this.now() };
+    this.#log(this.fleet.company(companyId).name, 'asked to end', 'management agreement', companyId, a.endAsked.reason);
     return a;
   }
 
@@ -447,6 +472,13 @@ export class Managed {
     return result;
   }
 
+  refuseDriverPayment(contractId, body) {
+    const contract = this.#managedContract(contractId);
+    const result = this.fleet.refusePayment(contract.companyId, contractId, body);
+    this.#log('operations', 'could not find a driver payment for', 'company', contract.companyId, String(body.ref));
+    return result;
+  }
+
   endContract(contractId) {
     const contract = this.#managedContract(contractId);
     const result = this.fleet.endContract(contract.companyId, contractId);
@@ -567,6 +599,8 @@ export class Managed {
     if (this.serviceDue(v).overdue) flags.push('Service due');
     if (!driver) flags.push('No driver');
     const statement = contract && this.fleet.statement(contract);
+    if (statement?.said.length) flags.push('Driver says they have paid');
+    if (statement?.notice) flags.push('Driver wants to stop');
     if (statement?.arrearsKobo > 0) flags.push('Driver is behind on payments');
     return {
       id: v.id, companyId: v.companyId, companyName: this.fleet.company(v.companyId).name, plate: v.plate, model: v.model,
@@ -594,7 +628,7 @@ export class Managed {
 
   board() {
     const open = (a) => {
-      if (a.status !== 'ENDED') return ['REQUESTED', 'ACTIVE'].includes(a.status);
+      if (a.status !== 'ENDED') return ['REQUESTED', 'OFFERED', 'ACTIVE'].includes(a.status);
       const s = a.startedAt && this.statement(a);
       return !!s && (s.owedToJunctionKobo ?? s.owedToOwnerKobo) !== 0;
     };
@@ -626,9 +660,14 @@ export class Managed {
     return {
       agreement: a,
       statement: a.startedAt ? this.statement(a) : null,
+      // When the owner pays for the cars, every bill is theirs to see.
+      costs: a.costsBy === 'owner' ? [...this.bills.values()].filter((b) => b.agreementId === a.id).map((b) => this.billView(b))
+        .map(({ id, plate, kind, what, amountKobo, vendorName, at }) => ({ id, plate, kind, what, amountKobo, vendorName, at })).reverse() : [],
       cars: this.#cars(companyId).map((v) => {
         const c = this.#carView(v);
         return {
+          id: v.id, jobs: [...this.jobs.values()].filter((j) => j.vehicleId === v.id).slice(-5).reverse().map(({ kind, description, status, quoteKobo, history }) => ({ kind, description, status, quoteKobo, at: history.at(-1).at })),
+          claims: c.claims.map(({ description, status, approvedKobo, incidentAt }) => ({ description, status, approvedKobo, at: incidentAt })),
           plate: c.plate, model: c.model, odometerKm: c.odometerKm, insured: c.insured, insuredUntil: c.insured ? c.policy.endsAt : null,
           driver: c.driver?.name ?? null, jobStatus: c.job?.status ?? null, serviceOverdue: c.service.overdue,
         };

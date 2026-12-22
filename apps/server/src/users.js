@@ -92,6 +92,8 @@ export function createUsers({ platform, accounts, staff, documents, fleet, trips
     }
     if (kind === 'driver') {
       const d = platform.drivers.get(id);
+      const a = accounts.forSubject('driver', id);
+      if (may('safety') && a?.emergencyPhone) out.emergency = `${a.emergencyName} · ${a.emergencyPhone}`;
       Object.assign(out, { hasVehicle: d.hasVehicle, rejection: d.rejection, onboarding: d.onboarding?.kind ?? '' });
     }
     if (kind === 'company') {

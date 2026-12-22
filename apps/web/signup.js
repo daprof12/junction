@@ -125,12 +125,15 @@ export async function signUpForm(token) {
   const address = el('input', { maxLength: 120, autocomplete: 'street-address' });
   const gName = el('input', { maxLength: 60 });
   const gPhone = el('input', { type: 'tel', placeholder: '0803 000 0000' });
+  const eName = el('input', { maxLength: 40 });
+  const ePhone = el('input', { type: 'tel', placeholder: '0803 000 0000' });
   const staffNo = el('input', { maxLength: 30, placeholder: 'Only if the company already hired you' });
   const staffRows = el('div', {}, ...field('staffno', 'Staff number (optional)', staffNo));
   const guarantor = el('div', {}, ...field('years', 'Years you have been driving', years), ...field('address', 'Home address', address),
     ...field('gname', 'Guarantor’s name', gName), ...field('gphone', 'Guarantor’s phone', gPhone), staffRows);
   const youPanel = el('div', {}, h2('About you'), ...field('name', 'Your name', name), ...field('licence', 'Driver’s licence number', licence),
-    ...field('nin', 'Last 4 digits of NIN', nin), guarantor);
+    ...field('nin', 'Last 4 digits of NIN', nin), ...field('ename', 'Emergency contact’s name', eName), ...field('ephone', 'Emergency contact’s phone', ePhone),
+    p('Our safety team may call or text them if there is an SOS on one of your trips.', 'muted'), guarantor);
 
   // ---- check and send ----
   const checkPanel = el('div');
@@ -145,7 +148,7 @@ export async function signUpForm(token) {
         ? [row('Car', `${[colour.value, make.value, model.value.trim()].filter(Boolean).join(' ')} · ${plate.value.trim().toUpperCase()}`),
           row('Runs on', FUEL_NAMES[fuel.value]), row('Photos and video', `${shots.files().length} files`)]
         : find ? [row('Car', 'We will match you with one')] : [row('Car', title(car)), row('Company', car.companyName), row('Offer', thePlan().title)]),
-      row('Name', name.value.trim()), row('Licence', licence.value.trim()), row('NIN ends', nin.value),
+      row('Name', name.value.trim()), row('Licence', licence.value.trim()), row('NIN ends', nin.value), row('Emergency contact', `${eName.value.trim()} · ${ePhone.value.trim()}`),
       ...(own ? [] : [row('Guarantor', `${gName.value.trim()} · ${gPhone.value.trim()}`), p(`${find ? 'The company whose car you accept' : car.companyName} will see your address and your guarantor.`, 'muted')]),
       p('Our team reviews your details before you can drive. Demo: use made-up numbers only.', 'muted'));
   }
@@ -159,7 +162,7 @@ export async function signUpForm(token) {
   async function send() {
     const own = chosen.way === 'own';
     const body = {
-      onboarding: chosen.way, name: name.value, licenceNo: licence.value, ninLast4: nin.value,
+      onboarding: chosen.way, name: name.value, licenceNo: licence.value, ninLast4: nin.value, emergencyName: eName.value, emergencyPhone: ePhone.value,
       ...(own
         ? { plate: plate.value, make: make.value, model: model.value, color: colour.value, vehicleClass: chosen.type, partnerId: fleetPick.value, fuel: fuel.value, rangeKm: fuel.value === 'ev' ? Number(range.value) : 0, features: extras.values(), deliveries: parcels.box.checked }
         : chosen.way === 'find_car' ? { vehicleClass: chosen.type, yearsDriving: years.value, address: address.value, guarantorName: gName.value, guarantorPhone: gPhone.value }
@@ -200,6 +203,7 @@ export async function signUpForm(token) {
     you: () => {
       need(name.value.trim() && licence.value.trim(), 'Enter your name and licence number');
       need(/^\d{4}$/.test(nin.value), 'Enter the last 4 digits of your NIN');
+      need(eName.value.trim() && ePhone.value.trim(), 'Add an emergency contact and their phone number');
       if (chosen.way === 'own') return;
       need(years.value !== '' && address.value.trim() && gName.value.trim() && gPhone.value.trim(), 'Fill in your driving years, address and guarantor');
     },

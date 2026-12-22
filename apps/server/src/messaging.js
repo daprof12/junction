@@ -71,6 +71,13 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
     return { ok: true };
   }
 
+  // News from the system itself: a message the person can read again, and a notification.
+  function tell(kind, id, text) {
+    if (!people[kind]().some((x) => x.id === id)) return;
+    add(kind, id, 'junction', 'Junction', clean(text)).auto = true;
+    notify(kind, id, 'Junction', text);
+  }
+
   const view = ({ from, by, text, at, readAt }) => ({ from, by, text, at, read: !!readAt });
   const markRead = (kind, to, from) => {
     for (const m of thread(kind, to)) if (m.from === from) m.readAt ??= now();
@@ -78,6 +85,7 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
 
   return Object.assign(state, {
     send,
+    tell,
     notify,
     broadcast({ kind, text }, by) {
       if (!Object.hasOwn(people, kind)) throw new AppError(400, 'bad_type', 'Choose who to send to');
@@ -96,6 +104,7 @@ export function createMessaging({ platform, fleet, accounts, staff, managed, pus
       const names = new Map(Object.keys(KINDS).flatMap((kind) => people[kind]().map((x) => [`${kind}:${x.id}`, x.name])));
       const found = new Map();
       for (const m of state.messages) {
+        if (m.auto) continue; // nobody at the desk wrote it, so it is not a conversation
         const key = `${m.kind}:${m.to}`;
         const t = found.get(key) ?? { kind: m.kind, id: m.to, name: names.get(key) ?? 'Deleted account', unread: 0, count: 0 };
         Object.assign(t, { last: m.text, at: m.at, from: m.from, count: t.count + 1, unread: t.unread + (m.from === 'user' && !m.readAt ? 1 : 0) });

@@ -3,7 +3,7 @@
 import { AppError } from './domain.js';
 import { checkAccepted, workTerms } from './work-terms.js';
 
-export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps }) {
+export async function fleetRoutes({ req, path, query, body, platform, fleet, campaigns, trips, documents, requireDocuments, accounts, ops, assistant, session, tokenFor, signInStaff, staff, users, integrations, matching, messaging, safety, signUps, owner, managed }) {
   const route = `${req.method} ${path}`;
   const match = (method, pattern) => req.method === method && path.match(pattern);
   let m;
@@ -23,7 +23,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
       return {
         ...queue,
         incidents: may('safety') ? safety.list() : [],
-        tickets: may('safety') ? [...fleet.tickets.values()] : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
+        // What a company and its driver say to each other is not a request to us.
+        tickets: may('safety') ? [...fleet.tickets.values()].filter((t) => !t.direct) : [], audit: may('audit') ? fleet.audit.slice(-20) : [], disputes: may('safety') ? trips.disputeQueue() : [],
         documents: may('verify') ? documents.queue((role, ownerId) => (role === 'driver' ? platform.drivers.get(ownerId)?.name : role === 'rider' ? accounts.forSubject('rider', ownerId)?.name || 'Rider' : fleet.companies.get(ownerId)?.name) ?? 'Unknown') : [],
       };
     }
@@ -124,6 +125,11 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     const { id } = session(req, 'company');
     if (route === 'GET /v1/company/dashboard') return { ...fleet.dashboard(id), ...campaigns.forCompany(id), disputes: trips.disputesForCompany(id), you: session(req, 'company').staffRole };
     if (route === 'GET /v1/company/orders') return fleet.orders(id);
+    if (route === 'GET /v1/company/report') return owner.report(id, query.get('range'));
+    if ((m = match('POST', /^\/v1\/company\/drivers\/([\w-]+)\/message$/))) return fleet.messageDriver(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/vehicles\/([\w-]+)\/care$/))) return fleet.setCare(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/vehicles\/([\w-]+)\/off-road$/))) return fleet.setOffRoad(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/faults\/([\w-]+)$/))) return fleet.closeFault(id, m[1], body);
     if (route === 'POST /v1/company/campaigns') return campaigns.create(id, body);
     if ((m = match('POST', /^\/v1\/company\/campaigns\/([\w-]+)\/stop$/))) return campaigns.stop(id, m[1]);
     if ((m = match('POST', /^\/v1\/company\/awards\/([\w-]+)\/pay$/))) return campaigns.pay(id, m[1], body.ref);
@@ -132,8 +138,8 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     if (route === 'POST /v1/company/plans') return fleet.addPlan(id, body);
     if (route === 'POST /v1/company/notes') { fleet.addNote(id, body.driverId, body.text); return { ok: true }; }
     if ((m = match('POST', /^\/v1\/company\/applications\/([\w-]+)$/))) return fleet.decide(id, m[1], body);
-    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/payments$/))) return fleet.recordPayment(id, m[1], body);
-    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1]);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/payments$/))) return body.refuse === true ? fleet.refusePayment(id, m[1], body) : fleet.recordPayment(id, m[1], body);
+    if ((m = match('POST', /^\/v1\/company\/contracts\/([\w-]+)\/end$/))) return fleet.endContract(id, m[1], body);
   }
 
   if (route === 'GET /v1/work-terms') return workTerms();
@@ -155,10 +161,16 @@ export async function fleetRoutes({ req, path, query, body, platform, fleet, cam
     checkAccepted(fleet.plans.get(m[1])?.type, body);
     return fleet.apply(id, m[1], true);
   }
+  if ((m = match('POST', /^\/v1\/drivers\/me\/applications\/([\w-]+)\/withdraw$/))) return fleet.withdraw(session(req, 'driver').id, m[1]);
+  if ((m = match('POST', /^\/v1\/drivers\/me\/contracts\/([\w-]+)\/paid$/))) return fleet.sayPaid(session(req, 'driver').id, m[1], body);
+  if (route === 'POST /v1/drivers/me/notice') {
+    const { id } = session(req, 'driver');
+    return body.cancel === true ? fleet.cancelNotice(id) : fleet.giveNotice(id, body);
+  }
   if (route === 'GET /v1/drivers/me/work') {
     const { id } = session(req, 'driver');
     return {
-      contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => fleet.statement(c)),
+      contracts: [...fleet.contracts.values()].filter((c) => c.driverId === id).map((c) => ({ ...fleet.statement(c), managed: managed.isManagedDriver(id) && c.status === 'ACTIVE' })),
       applications: [...fleet.applications.values()].filter((a) => a.driverId === id),
     };
   }
