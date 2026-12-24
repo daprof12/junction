@@ -69,6 +69,7 @@ $env:ANTHROPIC_API_KEY = "your-key"
 9. [DevOps, CI/CD, scaling](docs/09-devops-scaling.md)
 10. [Partner handshake](docs/10-partner-handshake.md)
 11. [Company and car dealer platform](docs/11-fleet-platform.md)
+12. [Development chat](docs/development-chat/README.md): how it was built, in our own words. `npm run chat` adds new chats
 
 ## Online payments (Paystack)
 
